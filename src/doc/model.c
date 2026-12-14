@@ -414,7 +414,7 @@ int ed_md_cut(ed_model *m)
     return erase_sel(m, "Cut");
 }
 
-/* ---- the Solid Inspector's fixes (UX_SPEC 11) ------------------------ */
+/* ---- the Solid Check's fixes (UX_SPEC 11) ------------------------------- */
 
 /* edges of faces that went: where one now lies between two faces in
    one plane, erase it, so they are one face again */

@@ -1,5 +1,5 @@
 /*
- * inspect.c - Window > Solid Inspector (UX_SPEC 11).  It checks the
+ * inspect.c - Window > Solid Check (UX_SPEC 11).  It checks the
  * selected group, or else the open context, and lists what keeps it
  * from being a solid (geom/solid.h).  A click on an issue selects its
  * edges or faces (and opens the group, to show them); Zoom brings them
@@ -359,7 +359,7 @@ void ed_inspector(ed_app *a)
         n = 0;
         XtSetArg(args[n], XmNautoUnmanage, False); n++;
         XtSetArg(args[n], XmNnoResize, False); n++;
-        dlg = XmCreateFormDialog(a->top, "solidInspector", args, n);
+        dlg = XmCreateFormDialog(a->top, "solidCheck", args, n);
         n = 0;
         XtSetArg(args[n], XmNtopAttachment, XmATTACH_FORM); n++;
         XtSetArg(args[n], XmNleftAttachment, XmATTACH_FORM); n++;

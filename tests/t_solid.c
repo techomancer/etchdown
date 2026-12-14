@@ -1,4 +1,4 @@
-/* t_solid.c - solids, their volume and the Solid Inspector's issues and
+/* t_solid.c - solids, their volume and the Solid Check's issues and
    fixes (geom/solid.c, ed_md_fix). */
 #include <math.h>
 #include <string.h>

@@ -1,6 +1,6 @@
 # badbrkt.eds - makes badbracket.etd, the model of UX_SPEC 14 task 5
 # (Repair): the Phase 3 stepped bracket, grouped, with four faults for
-# the Solid Inspector.  Run from the top folder:
+# the Solid Check.  Run from the top folder:
 #   ./eddrive tests/models/badbrkt.eds
 view iso
 tool rect

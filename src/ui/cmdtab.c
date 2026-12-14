@@ -41,7 +41,7 @@ const char *const ed_menu_layout[] = {
     "zoom", "-", "dropToBed", "centerOnBed", NULL,
     "window", "entityInfo", "materials", "outliner", "components",
     "tags",
-    "solidInspector", NULL,
+    "solidCheck", NULL,
     "debug", "cube", "stairs", "stress", "-", "spin", "fps", "lod", "-",
     "validate", "dump", NULL,
     "help", "about", NULL,
@@ -658,7 +658,7 @@ static const ed_cmd table[] = {
     { "validate", PUSH, 0, 0, c_validate, NULL, NULL },
     { "dump", PUSH, 0, 0, c_dump, NULL, NULL },
     { "entityInfo", TOGG, 0, 0, c_info, NULL, k_info },
-    { "solidInspector", TOGG, 0, 0, c_inspect, NULL, k_inspect },
+    { "solidCheck", TOGG, 0, 0, c_inspect, NULL, k_inspect },
     { "components", TOGG, 0, 0, c_comps, NULL, k_comps },
     { "outliner", TOGG, 0, 0, c_outline, NULL, k_outline },
     { "about", PUSH, 0, 0, c_about, NULL, NULL }

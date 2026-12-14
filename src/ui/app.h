@@ -29,7 +29,7 @@ enum { ED_FS_UNTITLED, ED_FS_TITLE, ED_FS_MODIFIED, ED_FS_ASK_SAVE,
        ED_FS_PC_KIND,                   /* one per ED_PC_*, with a %s */
        ED_FS_COUNT = ED_FS_PC_KIND + ED_PC_KINDS };
 
-/* Solid Inspector words (inspect.c): first one per issue kind, by
+/* Solid Check words (inspect.c): first one per issue kind, by
    ED_SI_*, each with a %d */
 enum { ED_SW_SOLID = ED_SI_KINDS, ED_SW_NOT, ED_SW_NOT1, ED_SW_EMPTY,
        ED_SW_FIXED, ED_SW_REFUSED, ED_SW_CANT_HOLE, ED_SW_CANT_SHARED,
@@ -164,7 +164,7 @@ int  ed_outliner_shown(ed_app *a);
 /* comps.c: Window > Components: show/hide */
 void ed_components(ed_app *a);
 int  ed_components_shown(ed_app *a);
-/* inspect.c: Window > Solid Inspector: show/hide */
+/* inspect.c: Window > Solid Check: show/hide */
 void ed_inspector(ed_app *a);
 int  ed_inspector_shown(ed_app *a);
 

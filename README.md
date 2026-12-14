@@ -10,7 +10,7 @@ Plain C89, X11 and Motif.
 | Drawing | Line, Rectangle, Circle, Polygon, Arc, Offset, Follow Me |
 | Editing | Push/Pull, Move, Rotate, Scale, Eraser, undo |
 | Measuring | Tape Measure, Protractor, guides, typed sizes |
-| Model | groups, components, tags, Solid Inspector |
+| Model | groups, components, tags, Solid Check |
 | Views | wireframe, hidden line, shaded, X-ray |
 | Files | STL in and out, OBJ, 3MF |
 | Printing | printer beds, Drop to Bed |

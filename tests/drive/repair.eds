@@ -1,5 +1,5 @@
 # UX_SPEC 14 task 5, Repair: open tests/models/badbracket.etd (made by
-# tests/models/badbrkt.eds), the Solid Inspector, Fix All.  Entity Info
+# tests/models/badbrkt.eds), the Solid Check, Fix All.  Entity Info
 # then says Solid Group and shows the volume: 60x30x10 + 30x30x20.
 open tests/models/badbracket.etd
 expect groups 1

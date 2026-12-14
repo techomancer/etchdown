@@ -77,7 +77,7 @@ void ed_vp_opened(ed_viewport *vp, const ed_camera *cam);
 void ed_vp_bedsize(ed_viewport *vp);  /* the app's bed size changed */
 const ed_camera *ed_vp_camera(ed_viewport *vp);
 void ed_vp_changed(ed_viewport *vp);   /* a command changed the model */
-/* zoom to show these world points (the Solid Inspector's Zoom) */
+/* zoom to show these world points (the Solid Check's Zoom) */
 void ed_vp_zoom_to(ed_viewport *vp, const ed_v3 *p, int n);
 
 /* Spin for secs seconds, print the frame rate on stdout, quit. */

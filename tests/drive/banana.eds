@@ -1,6 +1,6 @@
 # The scale figure (UX_SPEC 4.4): a banana left of the bed, in the
 # picture only.  It is not geometry: not counted, not in the Solid
-# Inspector, not exported.  It stands on its tip and turns to the eye
+# Check, not exported.  It stands on its tip and turns to the eye
 # about the blue axis: in Front view its right is red.
 bed 250x210x220
 banana 1

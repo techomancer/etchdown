@@ -1,4 +1,4 @@
-# The Solid Inspector (UX_SPEC 11) and Entity Info's "Solid Group"
+# The Solid Check (UX_SPEC 11) and Entity Info's "Solid Group"
 # (UX_SPEC 9.3): a box is a solid; an erased face leaves a hole that
 # Fix fills; a stray line; a face turned over; a wall left inside by a
 # Ctrl push; a group's volume.

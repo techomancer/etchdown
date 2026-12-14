@@ -60,7 +60,7 @@ extern double ed_g_cutdist;
 double ed_g_pushlimit(ed_eset *s, ed_h f, double dist, int newface);
 /* Edges on two faces that run them the same way: there the faces look
    opposite ways (one is inside out).  Push/Pull and the Solid
-   Inspector's fixes refuse to make more of them. */
+   Check's fixes refuse to make more of them. */
 int    ed_g_twisted(ed_eset *s);
 
 /* Follow Me (follow.c): sweep face f along the path (np points; closed:

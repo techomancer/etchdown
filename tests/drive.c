@@ -37,7 +37,7 @@
  *   olpick N [open]   a click (double-click) on the Outliner's row N
  *   reverse | delguides
  *   copy | cut | paste (the Paste tool) | pastehere (Paste in Place)
- *   inspect            the Solid Inspector's list: the one selected
+ *   inspect            the Solid Check's list: the one selected
  *                      group's set, else the context's
  *   fix N|all          fix its issue N (from 0), or every one
  *   select all|none | hidden 0|1 | ask yes|no | units mm|cm|m|in|ft
@@ -60,7 +60,7 @@
  *   expect hint NAME | expect valid | expect refused 0|1
  *   expect sel N | expect groups N | expect info TEXT
  *   expect row N [*]TEXT   the Outliner's row N (* : the current one)
- *   expect solid yes|no   what the Solid Inspector says
+ *   expect solid yes|no   what the Solid Check says
  *   expect issues TEXT    its list as "hole 4, stray 2" ("none")
  *   expect profiles N  soft edges drawn on the outline (silhouettes)
  *   expect vertex X,Y,Z  a vertex there (to 1e-6 mm), in the context
@@ -459,7 +459,7 @@ static ed_h one_group(void)
     return h;
 }
 
-/* the Solid Inspector's set and its list as text */
+/* the Solid Check's set and its list as text */
 static int insp_set(void)
 {
     ed_h g = one_group();

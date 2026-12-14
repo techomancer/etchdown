@@ -7,7 +7,7 @@
  * points they would snap to (existing vertices, edge midpoints, grid
  * points on a few working planes), rectangles and circles on those
  * planes, push/pull of any face (sometimes with a new start face),
- * erasing edges and faces, the Solid Inspector's fixes, undo and redo.
+ * erasing edges and faces, the Solid Check's fixes, undo and redo.
  * After every operation the whole model must pass
  * ed_g_validate().  At the end of each episode, undo everything (the
  * dump must be empty again) and redo everything (the dump must come
@@ -25,7 +25,7 @@
  * inside faces, lines across faces, push/pull, undo and redo.  These
  * keep a solid a solid, so besides validation, every edge between two
  * faces must run opposite ways in them: no face turned inside out.
- * The Solid Inspector's check (geom/solid.c) counts the operations that
+ * The Solid Check's check (geom/solid.c) counts the operations that
  * leave no solid all the same (a hole, an inner face); the episode ends
  * there.  -F: Fix All then, and go on if that made a solid again.  -C:
  * pushes with a new start face too (inner faces on purpose).
@@ -767,7 +767,7 @@ int main(int argc, char **argv)
                     st.erases++;
                 }
             } else if (k < 74) {
-                /* the Solid Inspector: one issue, or all */
+                /* the Solid Check: one issue, or all */
                 ed_md_fix(&m, 0, rnd(3) == 0 ? -1 : (int)rnd(4));
                 st.fixes++;
             } else if (k < 77) {

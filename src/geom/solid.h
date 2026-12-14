@@ -1,6 +1,6 @@
 /*
  * solid.h - solids (UX_SPEC 9.3) and what keeps a set from being one,
- * for Entity Info and the Solid Inspector (UX_SPEC 11).
+ * for Entity Info and the Solid Check (UX_SPEC 11).
  *
  * A set is a solid when it holds faces and edges only (no groups),
  * every edge lies between exactly two faces that run it opposite ways,

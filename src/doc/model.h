@@ -170,7 +170,7 @@ int  ed_md_cut(ed_model *m);
 int  ed_md_paste(ed_model *m, ed_model *src, const ed_m4 *M,
                  const ed_gopt *o);
 
-/* The Solid Inspector (UX_SPEC 11): fix issue i of ed_sd_check(set k)
+/* The Solid Check (UX_SPEC 11): fix issue i of ed_sd_check(set k)
    (geom/solid.h), or with i < 0 every one that can be fixed, as the step
    "Fix Solid".  Stray edges are erased; inner faces and flaps too, and
    the faces they split join again; a flat hole gets a face; reversed
