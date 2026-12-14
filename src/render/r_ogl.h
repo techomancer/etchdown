@@ -10,10 +10,13 @@
  * r_soft.c, so both look the same.
  *
  * The viewport needs a TrueColor visual that OpenGL draws in, with a
- * back buffer and a depth buffer: ed_og_visual() finds one.  OpenGL
- * draws nothing where another window covers the viewport, so a frame
- * drawn then is wrong there when it is uncovered: draw it again.  Built
- * only with ED_HAVE_OGL; without it every call says no.
+ * back buffer and a depth buffer: ed_og_visual() finds one.  Boards
+ * of 24 planes (SGI's XZ, Extreme, IMPACT) double-buffer only 12-bit
+ * color (4 bits each, dithered): that is used where it is all there
+ * is.  OpenGL draws nothing where another window covers the viewport,
+ * so a frame drawn then is wrong there when it is uncovered: draw it
+ * again.  Built only with ED_HAVE_OGL, or with ED_HAVE_IGL for IRIS GL
+ * (r_igl.c); without them every call says no.
  */
 #ifndef ED_R_OGL_H
 #define ED_R_OGL_H
@@ -26,8 +29,9 @@
 typedef struct ed_ogl ed_ogl;
 
 /* A visual on screen scr for an OpenGL viewport (TrueColor, a back
-   buffer and a depth buffer, the deepest); 0: none (no GLX). */
-VisualID ed_og_visual(Display *dpy, int scr);
+   buffer and a depth buffer, the deepest); 0: none (no GLX, or with
+   hard set, OpenGL draws on the CPU there: see ed_og_soft). */
+VisualID ed_og_visual(Display *dpy, int scr, int hard);
 
 /* OpenGL for window win (of visual vis); NULL if it can't draw there,
    and why says why. */
@@ -37,8 +41,8 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
 /* "OpenGL 1.1 (renderer)": for Help > About. */
 const char *ed_og_name(const ed_ogl *g);
 
-/* 1: OpenGL draws on the CPU here (Mesa's software renderers), no
-   faster than r_soft.c. */
+/* 1: OpenGL draws on the CPU here (Mesa's software renderers, the
+   Indy's XL), no faster than r_soft.c. */
 int ed_og_soft(const ed_ogl *g);
 
 /* One frame: begin(), the sky and ground in bands of rows y0 .. y1 - 1

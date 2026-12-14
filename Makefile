@@ -9,8 +9,11 @@
 #   make aix4       AIX 4.x and 5.x, gcc
 #   make irix3      IRIX 3.3, gcc: no X11 there, so the tests only
 #   make irix4      IRIX 4.0.x, SGI cc, Motif 1.1
+#   make irix4gl    the same, with IRIS GL faces
 #   make irix5      IRIX 5.x, SGI cc
+#   make irix5gl    the same, with IRIS GL faces
 #   make irix6      IRIX 6.x, MIPSpro cc
+#   make irix6gl    the same, with OpenGL faces
 #   make osf1       OSF/1, Digital UNIX, Tru64 (Alpha), DEC cc
 #   make sunos4     SunOS 4.1, gcc: no Motif there, so the tests only
 #   make linux      build on the Linux dev host
@@ -28,7 +31,8 @@ SHELL = /bin/sh
 all:
 	@echo "usage: make <platform>"
 	@echo "       platforms: hpux9 hpux9pex hpux10 hpux11 hpux11gl"
-	@echo "                  aix3 aix4 irix4 irix5 irix6"
+	@echo "                  aix3 aix4 irix4 irix4gl irix5 irix5gl"
+	@echo "                  irix6 irix6gl"
 	@echo "                  osf1 irix3 sunos4 linux darwin"
 	@echo "       make test          (after a platform build)"
 	@echo "       make clean"
@@ -43,6 +47,15 @@ hpux9pex:
 
 hpux11gl:
 	cat config/hpux11.mk config/hpgl.mk config/rules.mk > build.mk
+	$(MAKE) -f build.mk all
+
+irix6gl:
+	cat config/irix6.mk config/irixgl.mk config/rules.mk > build.mk
+	$(MAKE) -f build.mk all
+
+irix4gl irix5gl:
+	cat config/`basename $@ gl`.mk config/irisgl.mk config/rules.mk \
+	    > build.mk
 	$(MAKE) -f build.mk all
 
 irix3 sunos4 darwin:

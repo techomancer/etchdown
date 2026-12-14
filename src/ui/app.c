@@ -902,7 +902,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
         a->ogl = a->pex = ED_HW_OFF;
     req = a->visual_req;
     if (req == NULL && a->ogl != ED_HW_OFF &&
-        (id = ed_og_visual(a->dpy, a->scr)) != 0)
+        (id = ed_og_visual(a->dpy, a->scr, a->ogl == ED_HW_AUTO)) != 0)
         for_hw = "OpenGL";
     else if (req == NULL && a->pex != ED_HW_OFF &&
              (id = ed_px_visual(a->dpy, a->scr, a->pex == ED_HW_AUTO

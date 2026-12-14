@@ -1,26 +1,27 @@
 /*
  * r_ogl.c - the model layer drawn by OpenGL (see r_ogl.h).
  *
- * The view: one matrix, the camera's projection times its view matrix,
- * maps the world to clip space, with y turned over so that the first
- * row OpenGL reads back is the top row of the view.  Depth grows away
- * from the eye: 2 nz / z in perspective (as r_pex.c), linear in
- * parallel.  Faces are pushed back a little (polygon offset) so that
- * their edges show on them.  Faces are culled and colored here (with
- * r_soft.c's colors); OpenGL transforms, clips, fills and tests depth.
- * Polygons with holes or not convex go through the GLU tessellator.
+ * The view: one matrix (glview.c), the camera's projection times its
+ * view matrix, maps the world to clip space, with y turned over so that
+ * the first row OpenGL reads back is the top row of the view.  Faces
+ * are pushed back a little (polygon offset) so that their edges show on
+ * them.  Faces are culled and colored here (with r_soft.c's colors);
+ * OpenGL transforms, clips, fills and tests depth.  Polygons with holes
+ * or not convex go through the GLU tessellator.  Built with
+ * ED_HAVE_OGL; with ED_HAVE_IGL r_igl.c has these calls (IRIS GL).
  */
 #include <string.h>
 #include <math.h>
 #include "port/ed_port.h"
 #include "render/r_ogl.h"
 
-#ifndef ED_HAVE_OGL
+#if !defined(ED_HAVE_OGL) && !defined(ED_HAVE_IGL)
 
-VisualID ed_og_visual(Display *dpy, int scr)
+VisualID ed_og_visual(Display *dpy, int scr, int hard)
 {
     ED_UNUSED(dpy);
     ED_UNUSED(scr);
+    ED_UNUSED(hard);
     return 0;
 }
 
@@ -94,12 +95,13 @@ void ed_og_close(ed_ogl *g)
     ED_UNUSED(g);
 }
 
-#else /* ED_HAVE_OGL */
+#elif defined(ED_HAVE_OGL)
 
 #include <GL/gl.h>
 #include <GL/glu.h>
 #include <GL/glx.h>
 #include "render/r_soft.h"
+#include "render/glview.h"
 
 /* the type gluTessCallback() takes: Mesa names it, HP's GLU 1.2 says
    GLvoid (*)() */
@@ -141,22 +143,13 @@ struct ed_ogl {
     char             name[96];
 };
 
-static int og_err;
-
-static int trap(Display *dpy, XErrorEvent *ev)
-{
-    ED_UNUSED(dpy);
-    ED_UNUSED(ev);
-    og_err = 1;
-    return 0;
-}
-
-/* 1: OpenGL draws in vi with a back buffer and a depth buffer, as RGB */
+/* 1: OpenGL draws in vi with a back buffer and a depth buffer, as RGB
+   (12 bits and more: 24-plane SGI boards double-buffer 4, 4, 4) */
 static int usable(Display *dpy, XVisualInfo *vi, int *zbits)
 {
     int v = 0;
 
-    if (vi->class != TrueColor || vi->depth < 15)
+    if (vi->class != TrueColor || vi->depth < 12)
         return 0;
     if (glXGetConfig(dpy, vi, GLX_USE_GL, &v) != 0 || !v)
         return 0;
@@ -171,11 +164,72 @@ static int usable(Display *dpy, XVisualInfo *vi, int *zbits)
     return 1;
 }
 
-VisualID ed_og_visual(Display *dpy, int scr)
+static const char *gls(GLenum what)
+{
+    const char *s = (const char *)glGetString(what);
+
+    return s != NULL ? s : "";
+}
+
+/* 1: the renderer r draws on the CPU: Mesa's software ones, and the
+   Indy's XL (NEWPORT: the board fills spans, the CPU does the rest,
+   depth too) */
+static int soft_renderer(const char *r)
+{
+    return strstr(r, "llvmpipe") != NULL || strstr(r, "softpipe") != NULL ||
+           strstr(r, "Software") != NULL || strstr(r, "Mesa X11") != NULL ||
+           strncmp(r, "NEWPORT", 7) == 0;
+}
+
+static int og_err;
+
+static int trap(Display *dpy, XErrorEvent *ev)
+{
+    ED_UNUSED(dpy);
+    ED_UNUSED(ev);
+    og_err = 1;
+    return 0;
+}
+
+/* 1: OpenGL in visual vi draws on the board: asked of a context on a
+   small window that is never shown */
+static int hard_visual(Display *dpy, int scr, XVisualInfo *vi)
+{
+    int (*old)(Display *, XErrorEvent *);
+    XSetWindowAttributes wa;
+    GLXContext ctx;
+    Window w;
+    int hard = 0;
+
+    XSync(dpy, False);
+    og_err = 0;
+    old = XSetErrorHandler(trap);
+    wa.colormap = XCreateColormap(dpy, RootWindow(dpy, scr), vi->visual,
+                                  AllocNone);
+    wa.border_pixel = 0;
+    w = XCreateWindow(dpy, RootWindow(dpy, scr), 0, 0, 4, 4, 0,
+                      vi->depth, InputOutput, vi->visual,
+                      CWColormap | CWBorderPixel, &wa);
+    ctx = glXCreateContext(dpy, vi, NULL, True);
+    XSync(dpy, False);
+    if (!og_err && ctx != NULL && glXMakeCurrent(dpy, w, ctx)) {
+        hard = !soft_renderer(gls(GL_RENDERER));
+        glXMakeCurrent(dpy, None, NULL);
+    }
+    if (ctx != NULL)
+        glXDestroyContext(dpy, ctx);
+    XDestroyWindow(dpy, w);
+    XFreeColormap(dpy, wa.colormap);
+    XSync(dpy, False);
+    XSetErrorHandler(old);
+    return hard;
+}
+
+VisualID ed_og_visual(Display *dpy, int scr, int hard)
 {
     XVisualInfo tmpl, *vi;
     VisualID id = 0, def;
-    int n = 0, i, eb, ev, z, bd = 0, bz = 0;
+    int n = 0, i, eb, ev, z, bd = 0, bz = 0, best = -1;
 
     if (!glXQueryExtension(dpy, &eb, &ev))
         return 0;
@@ -185,27 +239,24 @@ VisualID ed_og_visual(Display *dpy, int scr)
         return 0;
     /* the default visual if it will do: no colormap of our own */
     def = XVisualIDFromVisual(DefaultVisual(dpy, scr));
-    for (i = 0; i < n; i++)
-        if (vi[i].visualid == def && usable(dpy, &vi[i], &z)) {
-            XFree((char *)vi);
-            return def;
-        }
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n && best < 0; i++)
+        if (vi[i].visualid == def && usable(dpy, &vi[i], &z))
+            best = i;
+    for (i = 0; i < n && best < 0; i++)
         if (usable(dpy, &vi[i], &z) &&
             (vi[i].depth > bd || (vi[i].depth == bd && z > bz))) {
             bd = vi[i].depth;
             bz = z;
             id = vi[i].visualid;
         }
+    for (i = 0; i < n && best < 0; i++)
+        if (vi[i].visualid == id)
+            best = i;
+    id = 0;
+    if (best >= 0 && (!hard || hard_visual(dpy, scr, &vi[best])))
+        id = vi[best].visualid;
     XFree((char *)vi);
     return id;
-}
-
-static const char *gls(GLenum what)
-{
-    const char *s = (const char *)glGetString(what);
-
-    return s != NULL ? s : "";
 }
 
 /* the tessellator's calls */
@@ -320,10 +371,7 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
 
     r = gls(GL_RENDERER);
-    g->soft = strstr(r, "llvmpipe") != NULL ||
-              strstr(r, "softpipe") != NULL ||
-              strstr(r, "Software") != NULL ||
-              strstr(r, "Mesa X11") != NULL;
+    g->soft = soft_renderer(r);
     ed_snprintf(g->name, sizeof g->name, "OpenGL %.12s (%s %s)",
                 gls(GL_VERSION), gls(GL_VENDOR), r);
     return g;
@@ -347,103 +395,18 @@ void ed_og_close(ed_ogl *g)
 
 /* ---- the view ------------------------------------------------------ */
 
-static double dot3(const double *a, ed_v3 b)
-{
-    return a[0] * b.x + a[1] * b.y + a[2] * b.z;
-}
-
-static double depth_of(const ed_camera *c, ed_v3 v)
-{
-    return c->fwd.x * (v.x - c->eye.x) + c->fwd.y * (v.y - c->eye.y) +
-           c->fwd.z * (v.z - c->eye.z);
-}
-
-/* the depths of the points in front of the eye: 0 if there are none */
-static int zrange(const ed_camera *c, const ed_v3 *v, int n, double *z0,
-                  double *z1, int have)
-{
-    double z;
-    int i;
-
-    for (i = 0; i < n; i++) {
-        z = depth_of(c, v[i]);
-        if (!c->ortho && z < c->near_d)
-            continue;
-        if (!have || z < *z0)
-            *z0 = z;
-        if (!have || z > *z1)
-            *z1 = z;
-        have = 1;
-    }
-    return have;
-}
-
-/* the world -> clip matrix for depths nz .. fz (perspective: nz ..
-   infinity), as OpenGL loads it (by columns) */
-static void set_view(ed_ogl *g, double nz, double fz)
-{
-    const ed_camera *c = g->cam;
-    double p[4][4], m[16];
-    int i, j, k;
-
-    memset(p, 0, sizeof p);
-    if (!c->ortho) {
-        /* x, y as camera.c (y down); depth 1 - 2 nz / z: -1 at nz */
-        p[0][0] = 2.0 * c->focal / c->w;
-        p[1][1] = -2.0 * c->focal / c->h;
-        p[2][2] = 1.0;
-        p[2][3] = -2.0 * nz;
-        p[3][2] = 1.0;
-    } else {
-        p[0][0] = 2.0 * c->scale / c->w;
-        p[1][1] = -2.0 * c->scale / c->h;
-        p[2][2] = 2.0 / (fz - nz);
-        p[2][3] = -2.0 * nz / (fz - nz) - 1.0;
-        p[3][3] = 1.0;
-    }
-    for (i = 0; i < 4; i++)
-        for (j = 0; j < 4; j++) {
-            m[4 * j + i] = 0.0;
-            for (k = 0; k < 4; k++)
-                m[4 * j + i] += p[i][k] * c->view.m[k][j];
-        }
-    glMatrixMode(GL_PROJECTION);
-    glLoadMatrixd(m);
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-}
-
 /* Start the 3D part, with a depth range that fits the first faces (pb,
    or NULL for none). */
 static void start(ed_ogl *g, const ed_pbatch *pb)
 {
-    const ed_camera *c = g->cam;
-    double z0 = 0.0, z1 = 0.0, nz, fz, r;
-    int have = 0;
+    double nz, fz, m[16];
 
-    if (pb != NULL) {
-        have = zrange(c, pb->v, pb->nv, &z0, &z1, 0);
-        have = zrange(c, pb->xv, pb->nxv, &z0, &z1, have);
-    }
-    g->among = 0;
-    if (c->ortho) {
-        if (!have) {
-            z0 = c->dist * 0.5;
-            z1 = c->dist * 1.5;
-        }
-        /* lines (the axes) may reach far beyond the faces */
-        r = z1 - z0 + 1000.0;
-        nz = z0 - 10.0 * r;
-        fz = z1 + 10.0 * r;
-    } else {
-        g->among = pb != NULL && pb->np > 0 && have &&
-                   z0 < c->near_d * 1.001;
-        nz = have ? 0.5 * z0 : c->near_d;
-        if (nz < c->near_d)
-            nz = c->near_d;
-        fz = 0.0;
-    }
-    set_view(g, nz, fz);
+    g->among = ed_gv_range(g->cam, pb, &nz, &fz);
+    ed_gv_matrix(g->cam, nz, fz, m);
+    glMatrixMode(GL_PROJECTION);
+    glLoadMatrixd(m);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     g->state = DRAWING;
@@ -485,83 +448,6 @@ void ed_og_band(ed_ogl *g, int y0, int y1, unsigned long rgb)
 
 /* ---- faces --------------------------------------------------------- */
 
-/* Polygon p (its first loop k0, its first index off0): its plane in the
-   world (wp) and in view space (pl, as r_soft.c has it).  0: no area. */
-static int plane_of(const ed_camera *c, const ed_pbatch *pb, int p,
-                    int k0, int off0, double wp[4], double pl[4])
-{
-    const int *idx = pb->idx + off0;
-    int i, n = pb->llen[k0];
-    const ed_v3 *a, *b;
-    double len;
-
-    if (pb->pl != NULL) {
-        memcpy(wp, pb->pl + 4 * p, 4 * sizeof *wp);
-    } else {
-        wp[0] = wp[1] = wp[2] = 0.0;
-        for (i = 0; i < n; i++) {
-            a = &pb->v[idx[i]];
-            b = &pb->v[idx[(i + 1) % n]];
-            wp[0] += (a->y - b->y) * (a->z + b->z);
-            wp[1] += (a->z - b->z) * (a->x + b->x);
-            wp[2] += (a->x - b->x) * (a->y + b->y);
-        }
-        len = sqrt(wp[0] * wp[0] + wp[1] * wp[1] + wp[2] * wp[2]);
-        if (len <= 0.0)
-            return 0;
-        for (i = 0; i < 3; i++)
-            wp[i] /= len;
-        wp[3] = dot3(wp, pb->v[idx[0]]);
-    }
-    pl[0] = dot3(wp, c->right);
-    pl[1] = dot3(wp, c->up);
-    pl[2] = dot3(wp, c->fwd);
-    pl[3] = wp[3] - dot3(wp, c->eye);
-    return 1;
-}
-
-static double comp(const ed_v3 *v, int k)
-{
-    return k == 0 ? v->x : k == 1 ? v->y : v->z;
-}
-
-/* 1: the single loop idx[0..n-1] with normal wp is convex */
-static int convex(const ed_pbatch *pb, const int *idx, int n,
-                  const double *wp)
-{
-    const ed_v3 *a, *b, *d;
-    double cr;
-    int i, u = 0, v = 1, sign = 0;
-
-    if (n <= 3)
-        return 1;
-    /* in the plane of the two axes the normal is least along */
-    if (fabs(wp[0]) >= fabs(wp[1]) && fabs(wp[0]) >= fabs(wp[2])) {
-        u = 1;
-        v = 2;
-    } else if (fabs(wp[1]) >= fabs(wp[2])) {
-        u = 2;
-        v = 0;
-    }
-    for (i = 0; i < n; i++) {
-        a = &pb->v[idx[i]];
-        b = &pb->v[idx[(i + 1) % n]];
-        d = &pb->v[idx[(i + 2) % n]];
-        cr = (comp(b, u) - comp(a, u)) * (comp(d, v) - comp(b, v)) -
-             (comp(b, v) - comp(a, v)) * (comp(d, u) - comp(b, u));
-        if (cr > 0.0) {
-            if (sign < 0)
-                return 0;
-            sign = 1;
-        } else if (cr < 0.0) {
-            if (sign > 0)
-                return 0;
-            sign = -1;
-        }
-    }
-    return 1;
-}
-
 static void rgbf(unsigned long rgb, GLfloat *c)
 {
     c[0] = (GLfloat)((rgb >> 16) & 0xFF) / 255.0f;
@@ -575,9 +461,6 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
                       int off0, const double *wp, int smooth,
                       const unsigned long *mr, int back, int cls)
 {
-    const ed_camera *c = g->cam;
-    double n[3];
-    const double *vn;
     tvert *t;
     int nl = pb->nloop[p], l, i, cnt, at, nidx = 0;
 
@@ -595,13 +478,10 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
         t->p[2] = pb->v[pb->idx[off0 + at]].z;
         if (!smooth)
             continue;
-        vn = pb->vn + 3 * (off0 + at);
-        n[0] = vn[0] * c->right.x + vn[1] * c->right.y + vn[2] * c->right.z;
-        n[1] = vn[0] * c->up.x + vn[1] * c->up.y + vn[2] * c->up.z;
-        n[2] = vn[0] * c->fwd.x + vn[1] * c->fwd.y + vn[2] * c->fwd.z;
-        rgbf(ed_sw_corner_rgb(n, back, cls, g->style, mr), t->c);
+        rgbf(ed_gv_corner(g->cam, pb->vn + 3 * (off0 + at), back, cls,
+                          g->style, mr), t->c);
     }
-    if (nl == 1 && convex(pb, pb->idx + off0, nidx, wp)) {
+    if (nl == 1 && ed_gv_convex(pb->v, pb->idx + off0, nidx, wp)) {
         glBegin(GL_POLYGON);
         for (at = 0; at < nidx; at++) {
             if (smooth)
@@ -655,7 +535,7 @@ static void more_faces(ed_ogl *g, const ed_pbatch *pb)
         off0 = off;
         for (l = 0; l < pb->nloop[p]; l++, k++)
             off += pb->llen[k];
-        if (!plane_of(g->cam, pb, p, k0, off0, wp, pl))
+        if (!ed_gv_plane(g->cam, pb, p, k0, off0, wp, pl))
             continue;
         color(g->style == ED_STYLE_HIDDEN || pb->rgb == NULL ? 0xFFFFFFUL
                                                              : pb->rgb[p]);
@@ -690,11 +570,11 @@ void ed_og_faces(ed_ogl *g, const ed_pbatch *pb)
         off0 = off;
         for (l = 0; l < pb->nloop[p]; l++, k++)
             off += pb->llen[k];
-        if (!plane_of(c, pb, p, k0, off0, wp, pl))
+        if (!ed_gv_plane(c, pb, p, k0, off0, wp, pl))
             continue;
-        back = c->ortho ? pl[2] > 0.0 : pl[3] > 0.0;
+        back = ed_gv_back(c, pl);
         cls = pb->cls != NULL ? pb->cls[p] : 0;
-        if (!g->among && (cls & (back ? ED_FC_CULLB : ED_FC_CULLF)))
+        if (ed_gv_culled(cls, back, g->among))
             continue;       /* the far side of a solid */
         mr = pb->mrgb != NULL ? pb->mrgb + 2 * p : NULL;
         smooth = (cls & ED_FC_SMOOTH) && pb->vn != NULL &&
@@ -726,7 +606,7 @@ void ed_og_polys(ed_ogl *g, const ed_pbatch *pb)
         off0 = off;
         for (l = 0; l < pb->nloop[p]; l++, k++)
             off += pb->llen[k];
-        if (plane_of(g->cam, pb, p, k0, off0, wp, pl))
+        if (ed_gv_plane(g->cam, pb, p, k0, off0, wp, pl))
             send_poly(g, pb, p, k0, off0, wp, 0, NULL, 0, 0);
     }
     glDisable(GL_POLYGON_STIPPLE);
@@ -857,7 +737,7 @@ void ed_og_end(ed_ogl *g, XImage *img)
     gs = low_bit(img->green_mask, &gn);
     bs = low_bit(img->blue_mask, &bn);
     bpp = img->bits_per_pixel;
-    /* row 0 read back is the top row: set_view() turned y over */
+    /* row 0 read back is the top row: ed_gv_matrix() turned y over */
     for (y = 0; y < h; y++) {
         s = g->rb + (size_t)y * (size_t)w * 4;
         row = img->data + (long)y * img->bytes_per_line;
@@ -876,4 +756,8 @@ void ed_og_end(ed_ogl *g, XImage *img)
     }
 }
 
-#endif /* ED_HAVE_OGL */
+#else /* ED_HAVE_IGL: r_igl.c */
+
+extern int ed_og_none;
+
+#endif

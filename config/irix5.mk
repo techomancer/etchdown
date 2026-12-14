@@ -2,13 +2,15 @@
 # Motif 1.2 (the IDO development headers: x_dev, motif_dev).  -Olimit:
 # the big test functions get optimized too.  -xansi, not -ansi: -ansi
 # hides hypot() and others, and cc then takes them as int functions.
+# OGLDEFS, OGLLIBS, IGLLIB: config/irisgl.mk (irix5gl).
 PLATFORM = irix5
 CC       = cc
-DEFS     = -DOC_IRIX5
+DEFS     = -DOC_IRIX5 $(OGLDEFS)
 OPT      = -O -Olimit 3000
 WARN     = -xansi
 XINC     =
 XLIBDIR  =
-XLIBS    = -lXm -lXt -lXext -lX11
+XLIBS    = $(OGLLIBS) -lXm -lXt -lXext -lX11
 SYSLIBS  = -lm
 LDFLAGS  =
+IGLLIB   = -lgl
