@@ -10,6 +10,10 @@
  * where the server has MIT-SHM.  That image is the model layer: no
  * Pixmap copy of it is kept.
  *
+ * With PEX (ed_xw_use_pex): Hidden Line, Shaded and Monochrome are
+ * drawn by the server's PEX in a hidden buffer of the window, which
+ * compose() copies into "model"; X-ray and Back Edges stay r_soft's.
+ *
  * The Pixmap "back" is made only when there are overlays, and holds
  * model layer + overlays.  The window shows one of the three (ON_*), so
  * an Expose is one copy and needs no redraw.
@@ -34,6 +38,7 @@
 #endif
 #include "render/r_xwire.h"
 #include "render/r_soft.h"
+#include "render/r_pex.h"
 
 #define CHUNK 512               /* segments per XDrawSegments + poll */
 #define PGUARD 2000.0           /* polygons clip to the view + this */
@@ -96,6 +101,11 @@ typedef struct {
     int              nopart;    /* always the whole view (a test) */
     int              full;      /* present(): the whole view */
     int              pr[4 * MAXR], npr;     /* else these rectangles */
+
+    ed_pex          *px;        /* PEX, if it draws here (r_pex.h) */
+    int              pexf;      /* this frame's model layer is PEX's */
+    int              pend;      /* ... and not yet in "model" */
+    Drawable         mdst;      /* where begin() draws the sky */
 } xwire;
 
 static void set_pen(xwire *x, unsigned long pix, int dash, int width)
@@ -413,7 +423,7 @@ static void fill(xwire *x, unsigned long pix, int y0, int y1)
     if (y1 <= y0)
         return;
     set_pen(x, pix, x->g_dash, x->g_width);
-    XFillRectangle(x->dpy, x->model, x->gc, 0, y0, (unsigned int)x->w,
+    XFillRectangle(x->dpy, x->mdst, x->gc, 0, y0, (unsigned int)x->w,
                    (unsigned int)(y1 - y0));
 }
 
@@ -425,8 +435,19 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 
     x->cam = c;
     x->bg = bg;
-    x->raster = b->style != ED_STYLE_WIRE;
+    /* PEX draws faces where it can; X-ray and hidden edges are r_soft's
+       alone */
+    x->pexf = x->px != NULL && b->style != ED_STYLE_WIRE && !b->xray &&
+              !b->backedges && !x->pal->mono;
+    x->raster = b->style != ED_STYLE_WIRE && !x->pexf;
     x->mchg = x->raster ? 2 : 1;
+    x->mdst = x->model;
+    if (x->pexf) {
+        ed_px_begin(x->px, c, b->style);    /* first: it ends a frame
+                                               that stopped early */
+        x->mdst = ed_px_target(x->px);
+        x->pend = 1;
+    }
     if (x->raster) {
         if (x->sw == NULL)
             x->sw = ed_sw_create(x->w, x->h);
@@ -597,7 +618,9 @@ static void xw_faces(ed_backend *b, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
 
-    if (x->raster)
+    if (x->pexf)
+        ed_px_faces(x->px, pb);
+    else if (x->raster)
         x->sw->faces(x->sw, pb);
 }
 
@@ -606,6 +629,10 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
     xwire *x = (xwire *)b;
     int p, l, k = 0, off = 0, n, at;
 
+    if (x->pexf) {
+        ed_px_polys(x->px, pb);
+        return;
+    }
     if (x->raster) {
         x->sw->polys(x->sw, pb);
         return;
@@ -651,6 +678,9 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     double xmax = c->w + ED_CAM_GUARD, ymax = c->h + ED_CAM_GUARD;
     int i, a, z, n = 0;
 
+    if (x->pexf)
+        return ed_px_lines(x->px, lb, b->interruptible ? b->poll : NULL,
+                           b->poll_arg);
     if (x->raster) {
         x->sw->lines(x->sw, lb);
         return !(b->interruptible && b->poll != NULL &&
@@ -843,6 +873,13 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
     all[3] = x->h;
     x->npr = 0;
     x->full = x->mchg == 1 || x->nopart;
+    if (x->pexf && x->pend) {
+        /* PEX's picture into the model layer */
+        ed_px_end(x->px);
+        XCopyArea(x->dpy, ed_px_target(x->px), x->model, x->gc, 0, 0,
+                  (unsigned int)x->w, (unsigned int)x->h, 0, 0);
+        x->pend = 0;
+    }
     if (x->raster && x->pending) {
         image_rects(x);             /* what changed, into pr */
         x->pending = 0;
@@ -957,6 +994,7 @@ static void xw_close(ed_backend *b)
     free_image(x);
     if (x->sw != NULL)
         x->sw->close(x->sw);
+    ed_px_close(x->px);
     if (x->font != NULL)
         XFreeFont(x->dpy, x->font);
     XFreePixmap(x->dpy, x->dots);
@@ -968,6 +1006,22 @@ static void xw_close(ed_backend *b)
     ed_free(x->ps);
     ed_free(x->in);
     ed_free(x);
+}
+
+int ed_xw_use_pex(ed_backend *b, char *why, size_t n)
+{
+    xwire *x = (xwire *)b;
+
+    if (x->px == NULL)
+        x->px = ed_px_open(x->dpy, x->win, x->pal->visual, why, n);
+    return x->px != NULL;
+}
+
+const char *ed_xw_pex(ed_backend *b)
+{
+    xwire *x = (xwire *)b;
+
+    return x->px != NULL ? ed_px_name(x->px) : NULL;
 }
 
 ed_backend *ed_xw_create(Display *dpy, Window win, int depth,

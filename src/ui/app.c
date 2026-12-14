@@ -14,6 +14,7 @@
 #include <Xm/AtomMgr.h>     /* Motif 1.2: XmInternAtom, for Protocols.h */
 #include <Xm/Protocols.h>
 #include "port/ed_port.h"
+#include "render/r_pex.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
 
@@ -172,6 +173,8 @@ static String fallback[] = {
     "*faceStyleMenu.backEdges.labelString: Back Edges",
     "*faceStyleMenu.backEdges.mnemonic: B",
     "*faceStyleMenu.backEdges.acceleratorText: K",
+    "*faceStyleMenu.wireMoving.labelString: Wireframe While Moving",
+    "*faceStyleMenu.wireMoving.mnemonic: v",
     "*viewMenu.axes.labelString: Axes",
     "*viewMenu.axes.mnemonic: A",
     "*viewMenu.ground.labelString: Sky and Ground",
@@ -442,6 +445,7 @@ static XtResource resources[] = {
       XtOffsetOf(ed_res, prec), XtRString, "1" },
     ED_RS("units", units, "mm"),
     ED_RS("faceStyle", face_style, "shaded"),
+    ED_RS("usePex", use_pex, "auto"),
     ED_RS("tipFont", tip_font,
           "-*-helvetica-medium-r-normal--12-*-*-*-*-*-*-*"),
     ED_RS("pathModel", path_model, "Model"),
@@ -743,10 +747,16 @@ static XtResource resources[] = {
     ED_RS("aboutCmapShared", about_cmap[1], "shared"),
     /* MIT-SHM or XPutImage: how shaded images go to the server */
     ED_RS("aboutSoft", about_soft, "software: X lines, CPU shading, %s"),
+    /* when PEX draws faces: "PEX 5.1 (vendor)" */
+    ED_RS("aboutPex", about_pex, "%s: faces and lines"),
     { "showBed", "ShowBed", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, show_bed), XtRImmediate, (XtPointer)True },
     { "showScaleFigure", "ShowScaleFigure", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, show_figure), XtRImmediate, (XtPointer)True },
+    /* when a frame is too slow to move smoothly: Wireframe while the
+       view moves, the faces when it stops */
+    { "wireWhileMoving", "WireWhileMoving", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, wire_moving), XtRImmediate, (XtPointer)True },
     { "autosaveMinutes", "AutosaveMinutes", XtRInt, sizeof(int),
       XtOffsetOf(ed_res, autosave_min), XtRString, "5" },
     ED_RS("fileRecover", fs[ED_FS_RECOVER],
@@ -809,6 +819,8 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
 {
     Atom wm_delete;
     Arg args[2];
+    const char *req;
+    VisualID pexid;
     int n;
 
     a->top = XtAppInitialize(&a->ctx, "EtchDown", NULL, 0, argc, argv,
@@ -824,6 +836,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     ed_md_init(&a->clip);
     ed_md_init(&a->place);
     a->model.checks = a->checks ? 2 : 1;
+    a->nav_wire = a->res.wire_moving != 0;
     a->face_style = ED_STYLE_SHADED;
     if (a->res.face_style != NULL) {
         if (strcmp(a->res.face_style, "wireframe") == 0)
@@ -845,7 +858,28 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
                                     a->bed.z > 0.0))
         a->bed = ed_v3_make(0.0, 0.0, 0.0);
 
-    ed_vis_choose(a->dpy, a->scr, a->visual_req, &a->vis);
+    /* PEX draws only in TrueColor: such a visual for the viewport,
+       when the default is not one and PEX can draw there */
+    if (a->pex < 0)
+        a->pex = a->res.use_pex == NULL ? ED_PEX_AUTO
+                 : strcmp(a->res.use_pex, "true") == 0 ? ED_PEX_ON
+                 : strcmp(a->res.use_pex, "false") == 0 ? ED_PEX_OFF
+                 : ED_PEX_AUTO;
+    if (a->mono)
+        a->pex = ED_PEX_OFF;
+    req = a->visual_req;
+    if (req == NULL && a->pex != ED_PEX_OFF) {
+        pexid = ed_px_visual(a->dpy, a->scr, a->pex == ED_PEX_AUTO
+                                             ? ED_PEX_AUTO_DEPTH : 1);
+        if (pexid != 0) {
+            ed_snprintf(a->pex_vis, sizeof a->pex_vis, "0x%lx",
+                        (unsigned long)pexid);
+            req = a->pex_vis;
+        }
+    }
+    ed_vis_choose(a->dpy, a->scr, req, &a->vis);
+    if (req != NULL && req == a->pex_vis)
+        ed_strlcpy(a->vis.why, "TrueColor, for PEX", sizeof a->vis.why);
     if (a->vis.is_default)
         a->cmap = DefaultColormap(a->dpy, a->scr);
     else

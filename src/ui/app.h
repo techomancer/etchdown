@@ -70,11 +70,22 @@ typedef struct {
     String about_disp;                  /* its display line */
     String about_cmap[2];               /* own, shared colormap */
     String about_soft;                  /* its rendering line */
+    String about_pex;                   /* ... when PEX draws */
     String mat_lib;                     /* "Name RRGGBB, ..." (matwin.c) */
     int    show_bed;                    /* View > Printer Bed at start */
     int    show_figure;                 /* View > Banana for Scale */
+    int    wire_moving;                 /* ... Wireframe While Moving */
+    String use_pex;                     /* PEX draws faces: auto, true,
+                                           false */
     int    autosave_min;                /* minutes; 0: no autosave */
 } ed_res;
+
+/* When PEX draws the faces (r_pex.h).  Auto: on boards with 12 bits or
+   more, where PEX may have hardware behind it; on 8-bit boards HP's PEX
+   draws on the server's CPU, no faster than r_soft.c, and in a 3-3-2
+   TrueColor visual. */
+enum { ED_PEX_OFF, ED_PEX_AUTO, ED_PEX_ON };
+#define ED_PEX_AUTO_DEPTH 12
 
 typedef struct ed_app {
     XtAppContext ctx;
@@ -104,6 +115,7 @@ typedef struct ed_app {
     int          show_hidden;   /* View > Hidden Geometry */
     int          face_style;    /* View > Face Style: ED_STYLE_* */
     int          xray, backedges;   /* ... X-ray, Back Edges */
+    int          nav_wire;      /* ... Wireframe While Moving */
     ed_v3        bed;           /* the printer bed's size, mm; 0: none */
 
     /* command-line options */
@@ -112,6 +124,9 @@ typedef struct ed_app {
     int          spin;      /* -spin */
     double       fps_secs;  /* -fps N */
     int          mono;      /* -mono */
+    int          pex;       /* -pex 2, -nopex 0, else -1; then
+                               ED_PEX_* from it and usePex */
+    char         pex_vis[16];   /* the visual chosen for PEX */
     int          verbose;
     int          checks;    /* -validate: check the whole model each op */
     const char  *units;     /* -units */

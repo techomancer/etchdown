@@ -3,7 +3,7 @@
 
 PLATFORM = linux
 CC       = gcc
-DEFS     = -DOC_LINUX -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=500 -DOC_HAVE_XSHM
+DEFS     = -DOC_LINUX -D_DEFAULT_SOURCE -D_XOPEN_SOURCE=500 -DED_HAVE_XSHM
 OPT      = -O2 -g -ffp-contract=off
 WARN     = -std=c89 -pedantic -Wall -Wextra -Wdeclaration-after-statement
 XINC     =

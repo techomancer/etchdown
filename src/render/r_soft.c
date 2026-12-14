@@ -975,6 +975,25 @@ static unsigned long face_color(const double pl[4], int back, int cls,
     return lit(side_base(back, style, mrgb), light_on(pl, back), cls);
 }
 
+/* The colors for backends that draw the same pictures another way
+   (r_pex.c): see r_soft.h. */
+unsigned long ed_sw_rgb(int col)
+{
+    return col >= 0 && col < ED_NCOL ? rgb_of[col] : 0UL;
+}
+
+unsigned long ed_sw_face_rgb(const double pl[4], int back, int cls,
+                             int style, const unsigned long *mrgb)
+{
+    return face_color(pl, back, cls, style, mrgb);
+}
+
+unsigned long ed_sw_corner_rgb(const double n[3], int back, int cls,
+                               int style, const unsigned long *mrgb)
+{
+    return lit(side_base(back, style, mrgb), light_on(n, back), cls);
+}
+
 /* The paints of a smooth face of color base, from the least light
    (AMBIENT) to the most, in RAMP levels */
 static const ed_paint *ramp(soft *s, unsigned long base, int cls)

@@ -52,4 +52,16 @@ const unsigned char *ed_sw_pixels(ed_backend *b, int *w, int *h);
 /* Write the composed image as a binary PPM.  0: could not write. */
 int ed_sw_write_ppm(ed_backend *b, const char *path);
 
+/* The colors of these pictures, for backends that draw them another
+   way (r_pex.c).  A palette entry (ED_COL_*) as 0xRRGGBB; a face's flat
+   color as faces() paints it, from its plane in view space (x right, y
+   up, z away from the eye; the unit normal out of its front, then d)
+   and back = 1 where the eye sees its back; a smooth face's color at a
+   corner whose normal, in view space, is n. */
+unsigned long ed_sw_rgb(int col);
+unsigned long ed_sw_face_rgb(const double pl[4], int back, int cls,
+                             int style, const unsigned long *mrgb);
+unsigned long ed_sw_corner_rgb(const double n[3], int back, int cls,
+                               int style, const unsigned long *mrgb);
+
 #endif

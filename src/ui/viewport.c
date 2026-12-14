@@ -262,21 +262,26 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     ed_backend *be = vp->be;
     ed_bg bg;
     double t0 = ed_time_ms(), dt;
-    int i;
+    int i, style = vp->app->face_style, slod = lod;
 
     if (vp->dirty)
         snapshot(vp);
     ed_cam_update(&vp->cam, vp->w, vp->h);
     ed_ms_profile(&vp->ms, &vp->cam);
     /* navigation LOD: boxes for complex parts in Wireframe; with faces
-       drawn, half resolution (the edges stay whole) */
+       drawn, Wireframe (View > Face Style > Wireframe While Moving), else
+       half resolution (the edges stay whole) */
+    if (lod > 0 && vp->app->nav_wire && style != ED_STYLE_WIRE) {
+        style = ED_STYLE_WIRE;
+        slod = lod - 1;
+    }
     ed_scn_build(&vp->scn, &vp->cam, &vp->style,
-                 vp->app->face_style == ED_STYLE_WIRE ? lod : 0, &bg);
+                 style == ED_STYLE_WIRE ? slod : 0, &bg);
     be->interruptible = interruptible;
-    be->style = vp->app->face_style;
+    be->style = style;
     be->xray = vp->app->xray;
     be->backedges = vp->app->backedges;
-    be->lod = lod;
+    be->lod = slod;
     be->begin(be, &vp->cam, &bg);
     ed_scn_faces(&vp->scn, be, &vp->ms.allf);
     be->polys(be, &vp->ms.faces);
@@ -932,6 +937,11 @@ void ed_vp_command(ed_viewport *vp, int cmd, int arg)
     case ED_VC_LOD:
         vp->lod_on = arg;
         break;
+    case ED_VC_NAVWIRE:
+        vp->app->nav_wire = arg;
+        for (i = 0; i <= ED_LOD_MAX; i++)
+            vp->ms_t[i] = 0.0;      /* the levels draw otherwise now */
+        break;
     }
 }
 
@@ -1074,6 +1084,7 @@ ed_viewport *ed_vp_create(ed_app *a)
     ed_viewport *vp;
     XSetWindowAttributes swa;
     Window wins[2];
+    char why[80];
     int i;
 
     vp = (ed_viewport *)ed_calloc(1, sizeof *vp);
@@ -1119,6 +1130,15 @@ ed_viewport *ed_vp_create(ed_app *a)
                           vp->h, a->res.tip_font);
     vp->be->poll = poll_input;
     vp->be->poll_arg = (XtPointer)vp;
+    if (!vp->pal.mono && (a->pex == ED_PEX_ON ||
+                          (a->pex == ED_PEX_AUTO &&
+                           a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
+        why[0] = '\0';
+        i = ed_xw_use_pex(vp->be, why, sizeof why);
+        if (a->verbose)
+            fprintf(stderr, "etchdown: faces: %s\n",
+                    i ? ed_xw_pex(vp->be) : why);
+    }
 
     vp->style.axes = 1;
     vp->style.ground = 1;
@@ -1449,10 +1469,15 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
     }
 }
 
-/* Only the software backend exists so far: PEX or GL ones would say
-   "hardware" here. */
+/* How the viewport draws, for Help > About. */
 void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
 {
+    const char *pex = ed_xw_pex(vp->be);
+
+    if (pex != NULL) {
+        ed_snprintf(buf, n, vp->app->res.about_pex, pex);
+        return;
+    }
     ed_snprintf(buf, n, vp->app->res.about_soft,
                 ed_xw_shm(vp->be) ? "MIT-SHM" : "XPutImage");
 }
