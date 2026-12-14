@@ -3,6 +3,8 @@
 #   make hpux9      build on HP-UX 9 with gcc
 #   make hpux9pex   the same, with PEX 5.1 faces (needs the PEX5 files)
 #   make hpux10     HP-UX 10.20 and 11.x, gcc
+#   make hpux11     HP-UX 11.x, 64-bit gcc (hppa64)
+#   make hpux11gl   the same, with OpenGL faces (HP's /opt/graphics/OpenGL)
 #   make aix3       AIX 3.2, gcc 2.x
 #   make aix4       AIX 4.x and 5.x, gcc
 #   make irix3      IRIX 3.3, gcc: no X11 there, so the tests only
@@ -25,18 +27,22 @@ SHELL = /bin/sh
 
 all:
 	@echo "usage: make <platform>"
-	@echo "       platforms: hpux9 hpux9pex hpux10 aix3 aix4 irix4"
-	@echo "                  irix5 irix6"
+	@echo "       platforms: hpux9 hpux9pex hpux10 hpux11 hpux11gl"
+	@echo "                  aix3 aix4 irix4 irix5 irix6"
 	@echo "                  osf1 irix3 sunos4 linux darwin"
 	@echo "       make test          (after a platform build)"
 	@echo "       make clean"
 
-hpux9 hpux10 aix3 aix4 irix4 irix5 irix6 osf1 linux:
+hpux9 hpux10 hpux11 aix3 aix4 irix4 irix5 irix6 osf1 linux:
 	cat config/$@.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
 hpux9pex:
 	cat config/hpux9.mk config/pex.mk config/rules.mk > build.mk
+	$(MAKE) -f build.mk all
+
+hpux11gl:
+	cat config/hpux11.mk config/hpgl.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
 irix3 sunos4 darwin:

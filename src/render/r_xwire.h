@@ -3,8 +3,9 @@
  *
  * CPU transform and clip, XDrawSegments into a model-layer Pixmap, and
  * XCopyArea to the window.  Works on every display depth and over the
- * network.  Faces are drawn by r_soft.c, or by PEX (r_pex.h) where it
- * is turned on.  Used through the ed_backend interface (backend.h).
+ * network.  Faces are drawn by r_soft.c, or by OpenGL (r_ogl.h) or
+ * PEX (r_pex.h) where it is turned on.  Used through the ed_backend
+ * interface (backend.h).
  */
 #ifndef ED_R_XWIRE_H
 #define ED_R_XWIRE_H
@@ -30,5 +31,12 @@ int ed_xw_use_pex(ed_backend *b, char *why, size_t n);
 
 /* "PEX 5.1 (vendor)" while PEX draws; NULL if it does not. */
 const char *ed_xw_pex(ed_backend *b);
+
+/* Let OpenGL draw Hidden Line, Shaded and Monochrome (r_ogl.h); hard:
+   only where it has hardware.  0: it can't, and why says why. */
+int ed_xw_use_ogl(ed_backend *b, int hard, char *why, size_t n);
+
+/* "OpenGL 1.1 (vendor renderer)" while OpenGL draws; NULL if not. */
+const char *ed_xw_ogl(ed_backend *b);
 
 #endif

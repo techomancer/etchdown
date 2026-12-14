@@ -40,7 +40,8 @@ enum {
     ED_VC_FIGURE,       /* arg: on/off, View > Banana for Scale */
     ED_VC_XRAY,         /* arg: on/off, View > Face Style > X-ray */
     ED_VC_BACKEDGES,    /* arg: on/off, ... > Back Edges */
-    ED_VC_NAVWIRE       /* arg: on/off, ... > Wireframe While Moving */
+    ED_VC_NAVWIRE,      /* arg: on/off, ... > Wireframe While Moving */
+    ED_VC_EDITWIRE      /* arg: on/off, ... > Wireframe While Editing */
 };
 
 /* ed_vp_state: what a menu check mark shows */

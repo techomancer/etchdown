@@ -29,6 +29,13 @@ static const unsigned long rgb_of[ED_NCOL] = {
 #define SKY_TOP     0x9DBEDFUL
 #define SKY_HORIZON 0xE3ECF3UL
 
+static unsigned long mix(unsigned long a, unsigned long b, double t);
+
+unsigned long ed_xc_sky_rgb(int band)
+{
+    return mix(SKY_TOP, SKY_HORIZON, (double)band / (ED_SKY_BANDS - 1));
+}
+
 unsigned long ed_xc_alloc(Display *dpy, Colormap cmap, unsigned long rgb,
                           unsigned long fallback)
 {

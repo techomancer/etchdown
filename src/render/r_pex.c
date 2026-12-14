@@ -104,6 +104,7 @@ struct ed_pex {
     PEXRenderer      rdr;
     PEXLookupTable   views;
     int              hatch;     /* a hatch style; 0: none */
+    int              transp;    /* the server draws see-through faces */
     int              w, h;      /* the renderer's NPC box is for */
     const ed_camera *cam;
     int              style;
@@ -192,6 +193,23 @@ VisualID ed_px_visual(Display *dpy, int scr, int mindepth)
     return id;
 }
 
+/* 1: PEX draws see-through faces here (HP's: a screen door, as
+   r_soft.c's checkerboard) */
+static int find_transp(Display *dpy, Drawable d)
+{
+    unsigned short id = PEXIDTransparencySupported;
+    PEXImpDepConstant *v = NULL;
+    int t = 0;
+
+    if (!PEXGetImpDepConstants(dpy, d, 1, &id, &v))
+        return 0;
+    if (v != NULL) {
+        t = v[0].integer != 0;
+        XFree((char *)v);
+    }
+    return t;
+}
+
 /* the first hatch style PEX has here; 0: none */
 static int find_hatch(Display *dpy, Drawable d)
 {
@@ -270,8 +288,10 @@ ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
                                    PEXRAClearZ, &ra);
         XSync(dpy, False);
     }
-    if (!px_err)
+    if (!px_err) {
         p->hatch = find_hatch(dpy, p->mb[1]);
+        p->transp = find_transp(dpy, p->mb[1]);
+    }
     XSync(dpy, False);
     XSetErrorHandler(old);
     if (px_err) {
@@ -617,19 +637,36 @@ static void send_poly(ed_pex *px, const ed_pbatch *pb, int p, int k0,
                            fc != NULL ? fc : &none, px->lv);
 }
 
-/* the scale figure (a later faces() of the frame): hatched, each
-   polygon in its own color, so the model shows through */
+/* see-through faces from here on: 0.5 of the light passes, or none */
+static void see_through(ed_pex *px, double t)
+{
+    PEXReflectionAttributes ra;
+
+    memset(&ra, 0, sizeof ra);
+    ra.ambient = ra.diffuse = 1.0f;
+    ra.transmission = (float)t;
+    ra.specular_color.type = PEXColorTypeRGB;
+    PEXSetReflectionAttributes(px->dpy, px->rdr, PEXOCRender, &ra);
+}
+
+/* the scale figure (a later faces() of the frame): see-through, else
+   hatched; each polygon in its own color, so the model shows through */
 static void more_faces(ed_pex *px, const ed_pbatch *pb)
 {
     PEXFacetData fc;
     double wp[4], pl[4];
     int p, l, k = 0, off = 0, k0, off0;
 
-    if (px->hatch == 0)
+    if (px->transp) {
+        see_through(px, 0.5);
+    } else if (px->hatch != 0) {
+        PEXSetInteriorStyle(px->dpy, px->rdr, PEXOCRender,
+                            PEXInteriorStyleHatch);
+        PEXSetInteriorStyleIndex(px->dpy, px->rdr, PEXOCRender,
+                                 px->hatch);
+    } else {
         return;
-    PEXSetInteriorStyle(px->dpy, px->rdr, PEXOCRender,
-                        PEXInteriorStyleHatch);
-    PEXSetInteriorStyleIndex(px->dpy, px->rdr, PEXOCRender, px->hatch);
+    }
     for (p = 0; p < pb->np; p++) {
         k0 = k;
         off0 = off;
@@ -642,8 +679,11 @@ static void more_faces(ed_pex *px, const ed_pbatch *pb)
              &fc.rgb);
         send_poly(px, pb, p, k0, off0, wp, &fc, 0, NULL, 0, 0);
     }
-    PEXSetInteriorStyle(px->dpy, px->rdr, PEXOCRender,
-                        PEXInteriorStyleSolid);
+    if (px->transp)
+        see_through(px, 0.0);
+    else
+        PEXSetInteriorStyle(px->dpy, px->rdr, PEXOCRender,
+                            PEXInteriorStyleSolid);
 }
 
 void ed_px_faces(ed_pex *px, const ed_pbatch *pb)

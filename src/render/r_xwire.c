@@ -13,6 +13,8 @@
  * With PEX (ed_xw_use_pex): Hidden Line, Shaded and Monochrome are
  * drawn by the server's PEX in a hidden buffer of the window, which
  * compose() copies into "model"; X-ray and Back Edges stay r_soft's.
+ * With OpenGL (ed_xw_use_ogl), the same are drawn by OpenGL in the
+ * window's back buffer, which compose() reads into the image.
  *
  * The Pixmap "back" is made only when there are overlays, and holds
  * model layer + overlays.  The window shows one of the three (ON_*), so
@@ -39,6 +41,7 @@
 #include "render/r_xwire.h"
 #include "render/r_soft.h"
 #include "render/r_pex.h"
+#include "render/r_ogl.h"
 
 #define CHUNK 512               /* segments per XDrawSegments + poll */
 #define PGUARD 2000.0           /* polygons clip to the view + this */
@@ -106,6 +109,10 @@ typedef struct {
     int              pexf;      /* this frame's model layer is PEX's */
     int              pend;      /* ... and not yet in "model" */
     Drawable         mdst;      /* where begin() draws the sky */
+
+    ed_ogl          *og;        /* OpenGL, if it draws here (r_ogl.h) */
+    int              oglf;      /* this frame's model layer is OpenGL's */
+    int              glimg;     /* the image holds OpenGL's picture */
 } xwire;
 
 static void set_pen(xwire *x, unsigned long pix, int dash, int width)
@@ -427,6 +434,26 @@ static void fill(xwire *x, unsigned long pix, int y0, int y1)
                    (unsigned int)(y1 - y0));
 }
 
+/* the sky and ground by OpenGL: the bands fill() makes, as RGB */
+static void og_sky(xwire *x, const ed_bg *bg)
+{
+    int hrz, k, n = x->pal->nsky;
+    unsigned long last = ed_sw_rgb(ED_COL_SKY);
+
+    hrz = bg->horizon < -1.0 ? -1 : bg->horizon > x->h + 1.0 ? x->h + 1
+                                                      : (int)bg->horizon;
+    if (n == 0) {
+        ed_og_band(x->og, 0, hrz, last);
+    } else {
+        for (k = 0; k < n; k++)
+            ed_og_band(x->og, k == 0 ? 0 : hrz - (x->h * (n - k)) / n,
+                       hrz - (x->h * (n - k - 1)) / n, ed_xc_sky_rgb(k));
+        last = ed_xc_sky_rgb(n - 1);
+    }
+    ed_og_band(x->og, hrz < 0 ? 0 : hrz, x->h,
+               bg->ground ? ed_sw_rgb(ED_COL_GROUND) : last);
+}
+
 static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 {
     xwire *x = (xwire *)b;
@@ -435,13 +462,21 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 
     x->cam = c;
     x->bg = bg;
-    /* PEX draws faces where it can; X-ray and hidden edges are r_soft's
-       alone */
-    x->pexf = x->px != NULL && b->style != ED_STYLE_WIRE && !b->xray &&
+    /* OpenGL or PEX draws faces where it can; X-ray and hidden edges
+       are r_soft's alone */
+    x->oglf = x->og != NULL && b->style != ED_STYLE_WIRE && !b->xray &&
               !b->backedges && !x->pal->mono;
-    x->raster = b->style != ED_STYLE_WIRE && !x->pexf;
+    x->pexf = !x->oglf && x->px != NULL && b->style != ED_STYLE_WIRE &&
+              !b->xray && !b->backedges && !x->pal->mono;
+    x->raster = b->style != ED_STYLE_WIRE && !x->pexf && !x->oglf;
     x->mchg = x->raster ? 2 : 1;
     x->mdst = x->model;
+    if (x->oglf) {
+        ed_og_begin(x->og, c, b->style);
+        og_sky(x, bg);
+        x->pend = 1;
+        return;
+    }
     if (x->pexf) {
         ed_px_begin(x->px, c, b->style);    /* first: it ends a frame
                                                that stopped early */
@@ -618,7 +653,9 @@ static void xw_faces(ed_backend *b, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
 
-    if (x->pexf)
+    if (x->oglf)
+        ed_og_faces(x->og, pb);
+    else if (x->pexf)
         ed_px_faces(x->px, pb);
     else if (x->raster)
         x->sw->faces(x->sw, pb);
@@ -629,6 +666,10 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
     xwire *x = (xwire *)b;
     int p, l, k = 0, off = 0, n, at;
 
+    if (x->oglf) {
+        ed_og_polys(x->og, pb);
+        return;
+    }
     if (x->pexf) {
         ed_px_polys(x->px, pb);
         return;
@@ -678,6 +719,9 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     double xmax = c->w + ED_CAM_GUARD, ymax = c->h + ED_CAM_GUARD;
     int i, a, z, n = 0;
 
+    if (x->oglf)
+        return ed_og_lines(x->og, lb, b->interruptible ? b->poll : NULL,
+                           b->poll_arg);
     if (x->pexf)
         return ed_px_lines(x->px, lb, b->interruptible ? b->poll : NULL,
                            b->poll_arg);
@@ -880,12 +924,25 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
                   (unsigned int)x->w, (unsigned int)x->h, 0, 0);
         x->pend = 0;
     }
+    if (x->oglf && x->pend) {
+        /* OpenGL's picture into the image, all of it */
+        if (x->sw == NULL)
+            x->sw = ed_sw_create(x->w, x->h);   /* make_image() sets it */
+        make_image(x);
+        if (x->img != NULL)
+            ed_og_end(x->og, x->img);
+        x->pend = 0;
+        x->full = 1;
+        x->glimg = 1;
+    }
     if (x->raster && x->pending) {
         image_rects(x);             /* what changed, into pr */
         x->pending = 0;
+        x->glimg = 0;
     }
     x->mchg = 0;
-    src = x->raster ? ON_IMAGE : ON_MODEL;      /* the model layer */
+    src = x->raster || x->oglf ? ON_IMAGE : ON_MODEL;   /* the model
+                                                           layer */
 
     if (n <= 0) {
         /* the window may still show overlays: their box again */
@@ -984,6 +1041,9 @@ static void xw_expose(ed_backend *b, int ex, int ey, int ew, int eh)
     r[2] = ex + ew > x->w ? x->w - r[0] : ex + ew - r[0];
     r[3] = ey + eh > x->h ? x->h - r[1] : ey + eh - r[1];
     blit(x, x->onwin, x->win, r);
+    if (x->glimg && (x->onwin == ON_IMAGE ||
+                     (x->onwin == ON_BACK && x->backsrc == ON_IMAGE)))
+        b->stale = 1;       /* OpenGL drew nothing where it was covered */
 }
 
 static void xw_close(ed_backend *b)
@@ -995,6 +1055,7 @@ static void xw_close(ed_backend *b)
     if (x->sw != NULL)
         x->sw->close(x->sw);
     ed_px_close(x->px);
+    ed_og_close(x->og);
     if (x->font != NULL)
         XFreeFont(x->dpy, x->font);
     XFreePixmap(x->dpy, x->dots);
@@ -1022,6 +1083,27 @@ const char *ed_xw_pex(ed_backend *b)
     xwire *x = (xwire *)b;
 
     return x->px != NULL ? ed_px_name(x->px) : NULL;
+}
+
+int ed_xw_use_ogl(ed_backend *b, int hard, char *why, size_t n)
+{
+    xwire *x = (xwire *)b;
+
+    if (x->og == NULL)
+        x->og = ed_og_open(x->dpy, x->win, x->pal->visual, why, n);
+    if (x->og != NULL && hard && ed_og_soft(x->og)) {
+        ed_snprintf(why, n, "%s draws on the CPU", ed_og_name(x->og));
+        ed_og_close(x->og);
+        x->og = NULL;
+    }
+    return x->og != NULL;
+}
+
+const char *ed_xw_ogl(ed_backend *b)
+{
+    xwire *x = (xwire *)b;
+
+    return x->og != NULL ? ed_og_name(x->og) : NULL;
 }
 
 ed_backend *ed_xw_create(Display *dpy, Window win, int depth,

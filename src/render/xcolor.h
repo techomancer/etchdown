@@ -65,4 +65,8 @@ void ed_xc_free(ed_xpal *p);
 /* An ed_paint_fn (r_soft.h): ctx is the ed_xpal. */
 void ed_xc_paint(void *ctx, unsigned long rgb, ed_paint *out);
 
+/* The sky gradient's band (0 at the top .. ED_SKY_BANDS - 1) as
+   0xRRGGBB. */
+unsigned long ed_xc_sky_rgb(int band);
+
 #endif

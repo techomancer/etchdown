@@ -102,6 +102,7 @@ struct ed_viewport {
     double        ms_t[ED_LOD_MAX + 1];  /* last frame time per level */
     int           lod_now;
     int           need_full;
+    int           ewire;        /* the last frame: Wireframe, an edit */
     XtWorkProcId  work;
 
     ed_camera     hist[HIST_MAX];
@@ -256,13 +257,25 @@ static void snapshot(ed_viewport *vp)
     vp->dirty = 0;
 }
 
+/* A tool changes the model as the mouse moves (an operation is open:
+   Push/Pull, Move, Rotate ...) and a full frame is too slow for that:
+   Wireframe until the change ends (View > Face Style > Wireframe While
+   Editing). */
+static int edit_wire(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+
+    return a->edit_wire && a->model.un.open &&
+           a->face_style != ED_STYLE_WIRE && vp->ms_t[0] > LOD_BUDGET;
+}
+
 /* Draw one frame.  Returns 0 if it was interrupted. */
 static int render(ed_viewport *vp, int lod, int interruptible)
 {
     ed_backend *be = vp->be;
     ed_bg bg;
     double t0 = ed_time_ms(), dt;
-    int i, style = vp->app->face_style, slod = lod;
+    int i, style = vp->app->face_style, slod = lod, ew = 0;
 
     if (vp->dirty)
         snapshot(vp);
@@ -274,6 +287,9 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     if (lod > 0 && vp->app->nav_wire && style != ED_STYLE_WIRE) {
         style = ED_STYLE_WIRE;
         slod = lod - 1;
+    } else if (lod == 0 && edit_wire(vp)) {
+        style = ED_STYLE_WIRE;      /* not a time for ms_t[0] */
+        ew = 1;
     }
     ed_scn_build(&vp->scn, &vp->cam, &vp->style,
                  style == ED_STYLE_WIRE ? slod : 0, &bg);
@@ -294,9 +310,12 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     be->present(be);
     dt = ed_time_ms() - t0;
     vp->last_ms = dt;
-    vp->ms_t[lod] = vp->ms_t[lod] > 0.0 ? 0.5 * (vp->ms_t[lod] + dt) : dt;
+    if (!ew)
+        vp->ms_t[lod] = vp->ms_t[lod] > 0.0 ? 0.5 * (vp->ms_t[lod] + dt)
+                                            : dt;
     vp->lod_now = lod;
-    vp->need_full = lod > 0;
+    vp->ewire = ew;
+    vp->need_full = lod > 0 || ew;
     return 1;
 }
 
@@ -376,7 +395,8 @@ static void sync(ed_viewport *vp)
     ed_md_notify(&a->model);
     if (vp->tc.hface != vp->hface)
         vp->dirty = 1;
-    if (vp->dirty)
+    /* an edit drawn in Wireframe ended: the faces again */
+    if (vp->dirty || (vp->ewire && !edit_wire(vp)))
         render(vp, 0, 0);
     else
         overlay_only(vp);
@@ -942,6 +962,9 @@ void ed_vp_command(ed_viewport *vp, int cmd, int arg)
         for (i = 0; i <= ED_LOD_MAX; i++)
             vp->ms_t[i] = 0.0;      /* the levels draw otherwise now */
         break;
+    case ED_VC_EDITWIRE:
+        vp->app->edit_wire = arg;
+        break;
     }
 }
 
@@ -1130,9 +1153,16 @@ ed_viewport *ed_vp_create(ed_app *a)
                           vp->h, a->res.tip_font);
     vp->be->poll = poll_input;
     vp->be->poll_arg = (XtPointer)vp;
-    if (!vp->pal.mono && (a->pex == ED_PEX_ON ||
-                          (a->pex == ED_PEX_AUTO &&
-                           a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
+    if (!vp->pal.mono && a->ogl != ED_HW_OFF) {
+        why[0] = '\0';
+        i = ed_xw_use_ogl(vp->be, a->ogl == ED_HW_AUTO, why, sizeof why);
+        if (a->verbose)
+            fprintf(stderr, "etchdown: faces: %s\n",
+                    i ? ed_xw_ogl(vp->be) : why);
+    }
+    if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
+        (a->pex == ED_HW_ON || (a->pex == ED_HW_AUTO &&
+                                a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
         i = ed_xw_use_pex(vp->be, why, sizeof why);
         if (a->verbose)
@@ -1452,6 +1482,11 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
     case Expose:
         vp->be->expose(vp->be, ev->xexpose.x, ev->xexpose.y,
                        ev->xexpose.width, ev->xexpose.height);
+        if (vp->be->stale) {
+            vp->be->stale = 0;      /* a frame again, when idle */
+            vp->need_full = 1;
+            request_full(vp);
+        }
         break;
     case ButtonPress:
         press(vp, &ev->xbutton);
@@ -1472,10 +1507,12 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
 /* How the viewport draws, for Help > About. */
 void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
 {
-    const char *pex = ed_xw_pex(vp->be);
+    const char *hw = ed_xw_ogl(vp->be);
 
-    if (pex != NULL) {
-        ed_snprintf(buf, n, vp->app->res.about_pex, pex);
+    if (hw == NULL)
+        hw = ed_xw_pex(vp->be);
+    if (hw != NULL) {
+        ed_snprintf(buf, n, vp->app->res.about_hw, hw);
         return;
     }
     ed_snprintf(buf, n, vp->app->res.about_soft,

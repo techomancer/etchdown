@@ -15,6 +15,7 @@
 #include <Xm/Protocols.h>
 #include "port/ed_port.h"
 #include "render/r_pex.h"
+#include "render/r_ogl.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
 
@@ -175,6 +176,8 @@ static String fallback[] = {
     "*faceStyleMenu.backEdges.acceleratorText: K",
     "*faceStyleMenu.wireMoving.labelString: Wireframe While Moving",
     "*faceStyleMenu.wireMoving.mnemonic: v",
+    "*faceStyleMenu.wireEditing.labelString: Wireframe While Editing",
+    "*faceStyleMenu.wireEditing.mnemonic: E",
     "*viewMenu.axes.labelString: Axes",
     "*viewMenu.axes.mnemonic: A",
     "*viewMenu.ground.labelString: Sky and Ground",
@@ -446,6 +449,7 @@ static XtResource resources[] = {
     ED_RS("units", units, "mm"),
     ED_RS("faceStyle", face_style, "shaded"),
     ED_RS("usePex", use_pex, "auto"),
+    ED_RS("useOpenGL", use_ogl, "auto"),
     ED_RS("tipFont", tip_font,
           "-*-helvetica-medium-r-normal--12-*-*-*-*-*-*-*"),
     ED_RS("pathModel", path_model, "Model"),
@@ -747,8 +751,8 @@ static XtResource resources[] = {
     ED_RS("aboutCmapShared", about_cmap[1], "shared"),
     /* MIT-SHM or XPutImage: how shaded images go to the server */
     ED_RS("aboutSoft", about_soft, "software: X lines, CPU shading, %s"),
-    /* when PEX draws faces: "PEX 5.1 (vendor)" */
-    ED_RS("aboutPex", about_pex, "%s: faces and lines"),
+    /* when OpenGL or PEX draws faces: "PEX 5.1 (vendor)" */
+    ED_RS("aboutHw", about_hw, "%s: faces and lines"),
     { "showBed", "ShowBed", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, show_bed), XtRImmediate, (XtPointer)True },
     { "showScaleFigure", "ShowScaleFigure", XtRBoolean, sizeof(Boolean),
@@ -757,6 +761,10 @@ static XtResource resources[] = {
        view moves, the faces when it stops */
     { "wireWhileMoving", "WireWhileMoving", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, wire_moving), XtRImmediate, (XtPointer)True },
+    /* ... and while a tool changes the model (Push/Pull, Move, Rotate,
+       Scale, Offset, Paste), the faces when the change ends */
+    { "wireWhileEditing", "WireWhileEditing", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, wire_editing), XtRImmediate, (XtPointer)True },
     { "autosaveMinutes", "AutosaveMinutes", XtRInt, sizeof(int),
       XtOffsetOf(ed_res, autosave_min), XtRString, "5" },
     ED_RS("fileRecover", fs[ED_FS_RECOVER],
@@ -815,12 +823,22 @@ void ed_app_quit(ed_app *a)
     XFlush(a->dpy);
 }
 
+/* usePex, useOpenGL: ED_HW_* */
+static int hw_mode(const char *s)
+{
+    if (s != NULL && strcmp(s, "true") == 0)
+        return ED_HW_ON;
+    if (s != NULL && strcmp(s, "false") == 0)
+        return ED_HW_OFF;
+    return ED_HW_AUTO;
+}
+
 int ed_app_init(ed_app *a, int *argc, char **argv)
 {
     Atom wm_delete;
     Arg args[2];
-    const char *req;
-    VisualID pexid;
+    const char *req, *for_hw = NULL;
+    VisualID id = 0;
     int n;
 
     a->top = XtAppInitialize(&a->ctx, "EtchDown", NULL, 0, argc, argv,
@@ -837,6 +855,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     ed_md_init(&a->place);
     a->model.checks = a->checks ? 2 : 1;
     a->nav_wire = a->res.wire_moving != 0;
+    a->edit_wire = a->res.wire_editing != 0;
     a->face_style = ED_STYLE_SHADED;
     if (a->res.face_style != NULL) {
         if (strcmp(a->res.face_style, "wireframe") == 0)
@@ -858,28 +877,32 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
                                     a->bed.z > 0.0))
         a->bed = ed_v3_make(0.0, 0.0, 0.0);
 
-    /* PEX draws only in TrueColor: such a visual for the viewport,
-       when the default is not one and PEX can draw there */
+    /* OpenGL and PEX draw only in TrueColor, OpenGL with a back and a
+       depth buffer: such a visual for the viewport, when one of them
+       can draw there (PEX: when the default is not TrueColor) */
+    if (a->ogl < 0)
+        a->ogl = hw_mode(a->res.use_ogl);
     if (a->pex < 0)
-        a->pex = a->res.use_pex == NULL ? ED_PEX_AUTO
-                 : strcmp(a->res.use_pex, "true") == 0 ? ED_PEX_ON
-                 : strcmp(a->res.use_pex, "false") == 0 ? ED_PEX_OFF
-                 : ED_PEX_AUTO;
+        a->pex = hw_mode(a->res.use_pex);
     if (a->mono)
-        a->pex = ED_PEX_OFF;
+        a->ogl = a->pex = ED_HW_OFF;
     req = a->visual_req;
-    if (req == NULL && a->pex != ED_PEX_OFF) {
-        pexid = ed_px_visual(a->dpy, a->scr, a->pex == ED_PEX_AUTO
-                                             ? ED_PEX_AUTO_DEPTH : 1);
-        if (pexid != 0) {
-            ed_snprintf(a->pex_vis, sizeof a->pex_vis, "0x%lx",
-                        (unsigned long)pexid);
-            req = a->pex_vis;
-        }
+    if (req == NULL && a->ogl != ED_HW_OFF &&
+        (id = ed_og_visual(a->dpy, a->scr)) != 0)
+        for_hw = "OpenGL";
+    else if (req == NULL && a->pex != ED_HW_OFF &&
+             (id = ed_px_visual(a->dpy, a->scr, a->pex == ED_HW_AUTO
+                                ? ED_PEX_AUTO_DEPTH : 1)) != 0)
+        for_hw = "PEX";
+    if (for_hw != NULL) {
+        ed_snprintf(a->hw_vis, sizeof a->hw_vis, "0x%lx",
+                    (unsigned long)id);
+        req = a->hw_vis;
     }
     ed_vis_choose(a->dpy, a->scr, req, &a->vis);
-    if (req != NULL && req == a->pex_vis)
-        ed_strlcpy(a->vis.why, "TrueColor, for PEX", sizeof a->vis.why);
+    if (for_hw != NULL && !a->vis.is_default)
+        ed_snprintf(a->vis.why, sizeof a->vis.why, "TrueColor, for %s",
+                    for_hw);
     if (a->vis.is_default)
         a->cmap = DefaultColormap(a->dpy, a->scr);
     else

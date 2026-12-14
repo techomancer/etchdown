@@ -131,6 +131,10 @@ struct ed_backend {
     int    backedges;           /* hidden edges show dashed */
     int    lod;                 /* navigation detail: > 0 may draw faces
                                    at half resolution */
+    /* set by expose(): what it showed there may be wrong (OpenGL draws
+       nothing under other windows); the viewport draws a frame again
+       and clears it */
+    int    stale;
 
     void (*resize)(ed_backend *b, int w, int h);
     void (*begin)(ed_backend *b, const ed_camera *c, const ed_bg *bg);
