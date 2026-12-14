@@ -1,6 +1,8 @@
 /* t_scene.c - tests for the test scenes, the model snapshot and the
    scene builder. */
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 #include "ed_test.h"
 #include "port/ed_port.h"
 #include "geom/gops.h"
@@ -197,8 +199,43 @@ static void t_builder(void)
     ed_md_free(&m);
 }
 
+/* The demo scenes: each builds, every set of it is valid, and the
+   snapshot (instances placed) has edges and faces. */
+static void t_demos(void)
+{
+    static const char *const demo[] = {
+        "house", "village", "castle", "chess", "vase", "gears", NULL
+    };
+    ed_model m;
+    ed_msnap ms;
+    char msg[200];
+    int i, k, bad;
+
+    ed_md_init(&m);
+    ed_ms_init(&ms);
+    for (i = 0; demo[i] != NULL; i++) {
+        ED_CHECK(ed_ts_model(&m, demo[i]));
+        ED_CHECK(!ed_ts_build(&m.s, demo[i]));      /* needs a model */
+        ED_CHECK(ed_ts_model(&m, demo[i]));
+        for (bad = 0, k = 0; k < m.nsets; k++)
+            if (ed_g_validate(m.sets[k], msg, sizeof msg)) {
+                bad++;
+                printf("  %s set %d: %s\n", demo[i], k, msg);
+            }
+        ED_CHECK(bad == 0);
+        ED_CHECK(m.nsets > 1 || ed_g_count(&m.s, ED_GF) > 100);
+        ed_ms_build(&ms, &m, 0, 0);
+        ED_CHECK(ms.mesh.ne > 200 && ms.mesh.np > 0);
+    }
+    ED_CHECK(ed_ts_model(&m, "cube") && ed_g_count(&m.s, ED_GF) == 6);
+    ED_CHECK(!ed_ts_model(&m, "teapot"));
+    ed_ms_free(&ms);
+    ed_md_free(&m);
+}
+
 void t_scene(void)
 {
     t_scenes();
     t_builder();
+    t_demos();
 }

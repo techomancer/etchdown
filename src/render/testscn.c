@@ -1,11 +1,18 @@
-/* testscn.c - procedural test scenes: cube, stairs and stress. */
+/* testscn.c - procedural test scenes: cube, stairs and stress; the
+   demo scenes are in demoscn.c. */
 #include <math.h>
 #include <string.h>
 #include "port/ed_port.h"
 #include "geom/gops.h"
 #include "render/testscn.h"
+#include "render/demoscn.h"
 
-const char *const ed_ts_names[] = { "cube", "stairs", "stress", NULL };
+/* the plain ones first: ED_TS_PLAIN of them */
+const char *const ed_ts_names[] = {
+    "cube", "stairs", "stress", "house", "village", "castle", "chess",
+    "vase", "gears", NULL
+};
+#define ED_TS_PLAIN 3
 
 static ed_v3 V(double x, double y, double z)
 {
@@ -148,4 +155,29 @@ int ed_ts_build(ed_eset *s, const char *name)
     else
         return 0;
     return 1;
+}
+
+int ed_ts_model(ed_model *m, const char *name)
+{
+    int i;
+
+    ed_md_new(m);
+    for (i = 0; i < ED_TS_PLAIN; i++)
+        if (name != NULL && strcmp(name, ed_ts_names[i]) == 0)
+            return ed_ts_build(&m->s, name);
+    return name != NULL && ed_ds_build(m, name);
+}
+
+void ed_ts_list(char *buf, size_t n)
+{
+    size_t at = 0;
+    int i;
+
+    buf[0] = '\0';
+    for (i = 0; ed_ts_names[i] != NULL && at < n; i++) {
+        ed_snprintf(buf + at, n - at, "%s%s", i == 0 ? "" :
+                    ed_ts_names[i + 1] != NULL ? ", " : " or ",
+                    ed_ts_names[i]);
+        at += strlen(buf + at);
+    }
 }

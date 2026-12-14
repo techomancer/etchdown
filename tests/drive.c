@@ -50,7 +50,7 @@
  *   style wire|hidden|shaded|mono   the face style of shots (wire)
  *   style xray 0|1 | style back 0|1   X-ray, Back Edges
  *   bench N            draw N frames, turning: the time per frame
- *   scene NAME         a test scene as the model: cube stairs stress
+ *   scene NAME         a test scene as the model (testscn.c)
  *   save FILE | open FILE      the model (and the view) as .etd
  *   export stl|stla|obj|3mf FILE   binary STL, ASCII STL, OBJ (meters,
  *                      Y up), 3MF
@@ -553,8 +553,7 @@ static int run(char *line)
         else
             return 0;
     } else if (IS("scene") && n == 2) {
-        ed_md_new(&M);
-        if (!ed_ts_build(&M.s, tok[1]))
+        if (!ed_ts_model(&M, tok[1]))
             return 0;
         ed_md_changed(&M, ED_MD_GEOM);
         refresh();

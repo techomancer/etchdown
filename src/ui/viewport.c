@@ -775,10 +775,11 @@ static void load_scene(ed_viewport *vp, int idx)
     tool_ctx(vp);
     if (a->tool != NULL)
         a->tool->cancel(&vp->tc);
-    ed_md_new(&a->model);
     vp->scene = idx;
     if (idx >= 0)
-        ed_ts_build(&a->model.s, ed_ts_names[idx]);
+        ed_ts_model(&a->model, ed_ts_names[idx]);
+    else
+        ed_md_new(&a->model);
     ed_md_changed(&a->model, ED_MD_GEOM);
     ed_md_notify(&a->model);
     snapshot(vp);

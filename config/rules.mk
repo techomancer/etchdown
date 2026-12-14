@@ -25,7 +25,7 @@ VCB_O  = src/vcb/parse.o src/vcb/format.o src/cmd/cmd.o src/cmd/icon.o
 VIEW_O = src/view/camera.o src/view/nav.o src/view/pick.o \
          src/infer/infer.o
 SCN_O  = src/render/wmesh.o src/render/testscn.o src/render/scene.o \
-         src/render/msnap.o src/render/r_soft.o
+         src/render/msnap.o src/render/r_soft.o src/render/demoscn.o
 TOOL_O = src/tool/tool.o src/tool/select.o src/tool/line.o \
          src/tool/eraser.o src/tool/rect.o src/tool/circle.o \
          src/tool/arc.o src/tool/pushtool.o src/tool/xsel.o \
@@ -91,6 +91,7 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/infer/infer.h src/tool/tool.h src/render/msnap.h \
        src/render/backend.h \
        src/render/wmesh.h src/render/testscn.h src/render/scene.h \
+       src/render/demoscn.h \
        src/render/xcolor.h src/render/r_xwire.h src/render/r_soft.h \
        src/render/r_pex.h src/render/r_ogl.h \
        src/ui/app.h src/ui/viewport.h src/ui/visual.h src/ui/probe.h \

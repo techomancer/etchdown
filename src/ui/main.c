@@ -13,7 +13,8 @@ static void usage(void)
 {
     /* two strings: C89 compilers need only take 509 characters */
     printf("usage: etchdown [options] [X toolkit options] [model.etd]\n"
-           "  -scene <name>   test scene: cube, stairs or stress\n"
+           "  -scene <name>   test scene: cube, stairs, stress, house,\n"
+           "                  village, castle, chess, vase or gears\n"
            "  -units <u>      display units: mm cm m in ft\n"
            "  -validate       check the whole model after every change\n"
            "  -spin           start with the scene spinning\n"
@@ -95,7 +96,10 @@ int main(int argc, char **argv)
             if (ed_strcasecmp(app.scene, ed_ts_names[i]) == 0)
                 break;
         if (ed_ts_names[i] == NULL) {
-            ed_warn("unknown scene %s (cube, stairs or stress)", app.scene);
+            char names[200];
+
+            ed_ts_list(names, sizeof names);
+            ed_warn("unknown scene %s (%s)", app.scene, names);
             return 1;
         }
     }
