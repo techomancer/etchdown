@@ -1,0 +1,38 @@
+# Auto-fold: a corner moved up folds the top face only; moved sideways,
+# the back face only; a whole edge moved needs no fold.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+extents
+tool select
+select none
+tool move
+click @40,20,10
+key up
+move @40,20,15
+type 5
+expect counts 8 13 7
+expect valid
+undo
+expect counts 8 12 6
+tool move
+click @40,20,10
+move @40,25,10
+key left
+type 5
+expect counts 8 13 7
+expect valid
+undo
+tool select
+click @40,10,10
+tool move
+click @40,10,10
+key up
+move @40,10,15
+type 5
+expect counts 8 12 6
+expect valid

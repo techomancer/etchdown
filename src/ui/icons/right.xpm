@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "right": original art, made by tools/mkicons.py */
+static const char *const right_xpm[] = {
+"24 24 4 1",
+"  c None",
+"b c #0000CC",
+"k c #000000",
+"w c #FFFFFF",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kwwwwwwwwwwwkk ",
+"        kwwwwwwwwwwwkbk ",
+"       kwwwwwwwwwwwkbbk ",
+"      kwwwwwwwwwwwkbbbk ",
+"     kwwwwwwwwwwwkbbbbk ",
+"    kwwwwwwwwwwwkbbbbbk ",
+"   kkkkkkkkkkkkkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbbk ",
+"   kwwwwwwwwwwwkbbbbbk  ",
+"   kwwwwwwwwwwwkbbbbk   ",
+"   kwwwwwwwwwwwkbbbk    ",
+"   kwwwwwwwwwwwkbbk     ",
+"   kwwwwwwwwwwwkbk      ",
+"   kwwwwwwwwwwwkk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

@@ -1,0 +1,52 @@
+# Face styles: Shaded and Hidden Line hide what lies behind faces.  A
+# 40 x 20 x 10 box from the front-right, above: its top (lit), its
+# front, the far bottom edge (hidden behind the box).
+size 800 600
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+tool select
+view iso
+extents
+# Wireframe: the far bottom edge (0,20,0)-(40,20,0) shows through
+style wire
+expect pixel @20,20,0 #000000 40
+# Shaded: the top is lit (light grey); the far bottom edge is behind
+# it: the top's color, not black
+style shaded
+expect pixel @20,10,10 #F0F0F0 30
+expect pixel @20,20,0 #F0F0F0 30
+# the front edges show, black
+expect pixel @20,0,10 #000000 40
+# Hidden Line: faces in white, no shading
+style hidden
+expect pixel @20,10,10 #FFFFFF 4
+expect pixel @20,20,0 #FFFFFF 4
+# a selected face: blue dots only where it shows; the bottom face is
+# hidden, so the picture there is the front face
+style shaded
+click @20,10,10
+expect sel 1
+expect pixel @20,10,10 #F0F0F0 30
+expect valid
+# The far side of a closed solid is not drawn (it can't be seen).  An
+# open box is not a solid: with the top erased its inside shows, in the
+# back color.
+select none
+click @20,10,10
+erase
+expect counts 8 12 5
+expect pixel @20,10,0 #9AA7B0 16
+# closed again, then every face reversed: the outside shows the back
+# color (it must not vanish)
+undo
+expect counts 8 12 6
+select all
+reverse
+select none
+expect pixel @20,10,10 #9AA7B0 16
+undo
+expect pixel @20,10,10 #F0F0F0 30

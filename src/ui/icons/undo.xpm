@@ -1,0 +1,31 @@
+/* XPM */
+/* EtchDown icon "undo": original art, made by tools/mkicons.py */
+static const char *const undo_xpm[] = {
+"24 24 2 1",
+"  c None",
+"b c #0000CC",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"         bbbbb          ",
+"       bbbbbbbbb        ",
+"      bbb     bbbb      ",
+"     bb         bbb     ",
+"    bb            bb    ",
+"    bb            bb    ",
+"   bb              bb   ",
+"bbbbbbbb           bb   ",
+"bbbbbbb            bb   ",
+"bbbbbbb                 ",
+" bbbbb                  ",
+"  bbb                   ",
+"  bbb                   ",
+"   b                    ",
+"                        ",
+"                        ",
+"                        "
+};

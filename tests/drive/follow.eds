@@ -1,0 +1,61 @@
+# Follow Me (UX_SPEC 9.5): a lathe (a square standing on a circle,
+# swept round the circle's outline), then a square along an L path.
+view iso
+tool circle
+click @0,0,0
+type 20
+tool line
+click @20,0,0
+click @30,0,0
+click @30,0,10
+click @20,0,10
+click @20,0,0
+expect counts 27 28 2
+# no path: the tool says so
+tool select
+select none
+tool follow
+expect hint follow0
+# the circle's face: its outline is the path
+tool select
+click @0,0,0
+tool follow
+expect hint follow1
+click @25,0,5
+expect refused 0
+expect hint select
+expect counts 96 192 97
+expect valid
+# the circle's face out: a solid ring
+tool select
+click @0,0,0
+erase
+expect solid yes
+undo
+undo
+expect counts 27 28 2
+# an L: a square at x 100; the path starts at its corner
+tool line
+click @100,-5,0
+click @100,5,0
+click @100,5,10
+click @100,-5,10
+click @100,-5,0
+tool line
+click @100,-5,0
+type [150,-5,0]
+type [150,45,0]
+tool select
+select none
+click @125,-5,0
+click @150,20,0 shift
+expect sel 2
+tool follow
+click @100,0,5
+expect refused 0
+expect valid
+expect counts 39 48 12
+expect solid no
+# undone: the square and its path again
+undo
+expect counts 33 34 3

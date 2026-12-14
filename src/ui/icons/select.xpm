@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "select": original art, made by tools/mkicons.py */
+static const char *const select_xpm[] = {
+"24 24 3 1",
+"  c None",
+"k c #000000",
+"w c #FFFFFF",
+"                        ",
+"                        ",
+"       k                ",
+"       kk               ",
+"       kwk              ",
+"       kwwk             ",
+"       kwwwk            ",
+"       kwwwwk           ",
+"       kwwwwwk          ",
+"       kwwwwwwk         ",
+"       kwwwwwwwk        ",
+"       kwwwwwwwwk       ",
+"       kwwwwwwwwwk      ",
+"       kwwwwwkkkkkk     ",
+"       kwwwkwk          ",
+"       kwwk kwk         ",
+"       kwk  kwk         ",
+"       kk    kwk        ",
+"       k     kwk        ",
+"              kkk       ",
+"              k         ",
+"                        ",
+"                        ",
+"                        "
+};

@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "arc": original art, made by tools/mkicons.py */
+static const char *const arc_xpm[] = {
+"24 24 4 1",
+"  c None",
+"d c #707070",
+"g c #00A000",
+"k c #000000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"         kkkkkkk        ",
+"       kkkkkkkkkkk      ",
+"      kkkk     kkkk     ",
+"    kkkk         kkkk   ",
+"   kkk             kkk  ",
+"   kk               kk  ",
+"kkkk                 kkk",
+"kgkk dd  dd  dd  dd  kgk",
+"kkk                  kkk",
+"                        "
+};

@@ -1,0 +1,87 @@
+# The Solid Inspector (UX_SPEC 11) and Entity Info's "Solid Group"
+# (UX_SPEC 9.3): a box is a solid; an erased face leaves a hole that
+# Fix fills; a stray line; a face turned over; a wall left inside by a
+# Ctrl push; a group's volume.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+expect counts 8 12 6
+extents
+expect solid yes
+expect issues none
+# the top erased: a hole of 4 edges; Fix fills it, facing out
+tool select
+click @20,10,10
+erase
+expect counts 8 12 5
+expect solid no
+expect issues hole 4
+fix 0
+expect refused 0
+expect counts 8 12 6
+expect solid yes
+expect oriented
+undo
+expect issues hole 4
+redo
+expect solid yes
+# a line from a corner: a stray edge
+tool line
+click @40,20,10
+click @60,20,10
+esc
+expect counts 9 13 6
+expect issues stray 1
+# a face turned over
+tool select
+click @20,0,5
+reverse
+expect issues stray 1, reversed 1
+fix 1
+expect issues stray 1
+fix all
+expect issues none
+expect counts 8 12 6
+# Fix with nothing to fix: refused, no undo step
+fix all
+expect refused 1
+# Ctrl pushes the top down: the top stays, a wall inside
+tool push
+click @20,10,10 ctrl
+move @20,10,9 ctrl
+type 4
+expect counts 12 20 11
+expect issues inner 1
+fix 0
+expect counts 8 12 6
+expect solid yes
+expect valid
+# a group: Entity Info says Solid Group, with the volume
+tool select
+select all
+group
+expect info Solid Group
+expect info Volume: 8000.0 mm
+expect solid yes
+# its inner faces seen from outside: the context has a group in it
+select none
+expect issues groups 1
+expect solid no
+# inside, a face erased: no longer a solid; Fix from outside (the group
+# selected) mends it
+tool select
+click @20,10,5
+enter
+tool select
+click @20,0,5
+erase
+leave
+expect info Group
+expect issues hole 4
+fix all
+expect solid yes
+expect info Solid Group

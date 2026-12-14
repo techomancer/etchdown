@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "polygon": original art, made by tools/mkicons.py */
+static const char *const polygon_xpm[] = {
+"24 24 4 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"            k           ",
+"          kkckk         ",
+"        kkccccckk       ",
+"      kkccccccccck      ",
+"    kkcccccccccccckk    ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccrrccccccck   ",
+"   kcccccccrrccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"    kccccccccccccccck   ",
+"     kkccccccccccckk    ",
+"       kcccccccckk      ",
+"        kccccckk        ",
+"         kkckk          ",
+"           k            ",
+"                        "
+};

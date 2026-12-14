@@ -1,0 +1,64 @@
+# Save, open and export (PLAN Phase 4): a block with a hole through it,
+# grouped, a copy beside it; saved, opened again, saved again (the same
+# bytes); exported as STL, OBJ and 3MF.  Files go to the current folder, with
+# names that fit 14-character file systems.
+view iso
+tool rect
+click @0,0,0
+type 60,30
+tool push
+click @30,15,0
+type 10
+extents
+view top
+tool circle
+click @30,15,10
+type 5
+tool push
+click @32,15,10
+type -10
+expect valid
+expect counts 56 84 30
+expect closed 0
+view iso
+extents
+# a group and a copy of it, 100 mm along red
+tool select
+select all
+group
+expect groups 1
+tool move
+click @0,0,0 ctrl
+move @20,0,0 ctrl
+type 100
+expect groups 2
+# soft edges and a guide come along too
+tool tape
+click @0,0,0
+click @0,30,0
+expect valid
+save etdr1.etd
+open etdr1.etd
+expect groups 2
+expect valid
+expect closed 0
+save etdr2.etd
+expect samefile etdr1.etd etdr2.etd
+# one block is 60 x 30 x 10 less the hole; two closed solids
+export stl etdr.stl
+export stla etdra.stl
+export obj etdr.obj
+# 3MF: the same model gives the same bytes
+export 3mf etdr1.3mf
+export 3mf etdr2.3mf
+expect samefile etdr1.3mf etdr2.3mf
+# a damaged file: refused, the model stays
+expect badfile tests/drive/files.eds
+expect groups 2
+remove etdr1.etd
+remove etdr2.etd
+remove etdr.stl
+remove etdra.stl
+remove etdr.obj
+remove etdr1.3mf
+remove etdr2.3mf

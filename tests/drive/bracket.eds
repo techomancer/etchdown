@@ -1,0 +1,93 @@
+# The Phase 3 feel check task, as a script: a stepped bracket with a
+# hole, then a rotated, scaled copy.  Only typed sizes and inferences.
+view iso
+# a 60 x 30 base, 10 high
+tool rect
+click @0,0,0
+type 60,30
+tool push
+click @30,15,0
+type 10
+expect counts 8 12 6
+extents
+# split the top across its middle (midpoint to midpoint)
+tool line
+move @30,0,10
+expect tip Midpoint
+click @30,0,10
+move @30,30,10
+expect tip Midpoint
+click @30,30,10
+esc
+expect counts 10 15 7
+# the left half up 20 more: the step
+tool push
+click @15,15,10
+type 20
+expect counts 12 18 8
+expect valid
+# a 5 mm hole through the low step, centered by From Point; from the
+# top (the tall step hides the low one from the iso view)
+view top
+tool circle
+move @45,0,10
+expect tip Midpoint
+rest
+move @60,15,10
+expect tip Midpoint
+rest
+move @45,15,10
+expect tip From Point
+click @45,15,10
+type 5
+expect counts 36 42 9
+# push it down 10, typed negative: through the step, a hole
+tool push
+click @47,15,10
+type -10
+expect valid
+expect counts 60 90 32
+view iso
+# hole check: the inner wall's top circle has radius 5 and the right center
+tool select
+click @50,15,10
+expect info Circle: radius 5.0mm
+expect info Center: 45.0mm, 15.0mm, 10.0mm
+# group it all
+select all
+group
+expect groups 1
+# a copy 100 mm along red (the bottom edge lies on the red axis)
+tool move
+click @0,0,0 ctrl
+move @20,0,0 ctrl
+expect tip On Edge
+type 100
+expect groups 2
+expect sel 1
+# turned 90 degrees about blue, around its own corner
+tool rotate
+key up
+click @100,0,0
+click @120,0,0
+type 90
+expect valid
+# its own size stays; it now runs 60 mm along green from (100,0,0)
+tool select
+expect info Size: 60.0mm x 30.0mm x 30.0mm
+tool tape
+click @100,0,0
+click @100,60,0
+expect vcb 60.0mm
+# half size about its center: a corner grip with Ctrl, type 0.5
+tool scale
+drag @100,60,30 @99,59,29 ctrl
+type 0.5
+expect valid
+expect info Size: 30.0mm x 15.0mm x 15.0mm
+# the original is untouched
+tool select
+select none
+click @30,0,5
+expect info Size: 60.0mm x 30.0mm x 30.0mm
+expect groups 2

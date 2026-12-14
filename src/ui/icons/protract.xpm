@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "protractor": original art, made by tools/mkicons.py */
+static const char *const protract_xpm[] = {
+"24 24 4 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"         kkkkkk         ",
+"      kkkkcckckkkk      ",
+"     kckckcckckckck     ",
+"    kcckckcckckckccrr   ",
+"   kkccckccckccckcrrk   ",
+"  kkckcccccckccccrrckk  ",
+"  kkkckcccccccccrrckkk  ",
+" kccckckcccccccrrckccck ",
+" kkkccccccccccrrcccckkk ",
+" kcckccccccccrrcccckcck ",
+" kccccccccccrrcccccccck ",
+"kkkkkkkkkkkrrkkkkkkkkkkk",
+"                        ",
+"kkkkkkkkkkkkkkkkkkkkkkkk",
+"                        ",
+"                        "
+};

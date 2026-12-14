@@ -1,0 +1,21 @@
+# The rasterizer's speed (not a test: run by hand, eddrive tests/bench.etd).
+# A small model that fills the view, then the 5,000-edge stress scene:
+# milliseconds a frame, and where they go.
+size 800 560
+tool rect
+click @0,0,0
+type 60,30
+tool push
+click @30,15,0
+type 10
+tool select
+view iso
+extents
+style shaded
+bench 20
+scene stress
+view iso
+extents
+bench 10
+style wire
+bench 10

@@ -1,0 +1,43 @@
+# Intersect Faces: a grouped box crosses a loose box
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+tool select
+tclick @20,10,10
+group
+tool move
+click @0,0,0
+move @20,0,0
+type <20,10,5>
+tool select
+select none
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+extents
+expect counts 8 12 6
+select none
+intersect model
+expect refused 0
+tool select
+click @50,25,15
+expect sel 1
+intersect sel
+expect counts 8 12 6
+intersect ctx
+expect counts 14 21 9
+expect valid
+expect groups 1
+undo
+expect counts 8 12 6
+click @50,25,15
+intersect model
+expect counts 14 21 9
+expect valid

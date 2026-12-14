@@ -1,0 +1,86 @@
+# Components (UX_SPEC 9.2; walkthrough 3, Phase 4 variant): a peg made a
+# component with G, copied 5x; an edit inside one changes all six; Make
+# Unique, Rename, undo; saved and opened again.
+view iso
+tool rect
+click @0,0,0
+type 4,4
+tool push
+click @2,2,0
+type 8
+extents
+tool select
+tclick @2,2,8
+component
+expect groups 1
+expect info Solid Component
+expect info Definition: Component#1
+expect info In model: 1
+tool move
+click @4,0,0 ctrl
+move @8,0,0 ctrl
+expect tip On Red Axis
+type 10
+type 5x
+expect groups 6
+tool select
+select none
+click @54,0,8
+expect info In model: 6
+# edit the last one: the top 2 up; all six are 10 tall now
+enter
+expect path Model > Component#1
+tool push
+click @52,2,8
+type 2
+expect vertex 0,0,10
+leave
+tool select
+expect valid
+select none
+click @14,0,10
+expect info Size: 4.0mm x 4.0mm x 10.0mm
+expect info Volume: 160.0 mm
+# undo and redo the edit
+undo
+select none
+click @14,0,8
+expect info Size: 4.0mm x 4.0mm x 8.0mm
+redo
+select none
+click @14,0,10
+expect info Size: 4.0mm x 4.0mm x 10.0mm
+# Make Unique: the second one gets a definition of its own
+unique
+expect refused 0
+expect info Definition: Component#2
+expect info In model: 1
+rename Peg
+expect info Definition: Peg
+undo
+select none
+click @14,0,10
+expect info Definition: Component#2
+# the others still share Component#1
+select none
+click @24,0,10
+expect info Definition: Component#1
+expect info In model: 5
+# saved and opened again: the same
+save etdcomp.etd
+open etdcomp.etd
+expect groups 6
+tool select
+select none
+click @24,0,10
+expect info Definition: Component#1
+expect info In model: 5
+select none
+click @14,0,10
+expect info Definition: Component#2
+# explode one: its geometry stays, the rest stay components
+explode
+expect groups 5
+expect counts 8 12 6
+expect valid
+remove etdcomp.etd

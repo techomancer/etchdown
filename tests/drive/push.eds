@@ -1,0 +1,79 @@
+# Push/Pull cases that once turned faces inside out or lost walls.  The
+# solid must stay valid, and every edge between two faces must run
+# opposite ways in them (expect oriented).
+view iso
+tool rect
+click @0,0,0
+type 8,8
+tool push
+click @4,4,0
+type 8
+expect counts 8 12 6
+extents
+# Ctrl pushes the top 7.5 down: the top stays, a new face inside, the
+# walls stay (they lost their lower part once)
+tool push
+click @4,4,8 ctrl
+move @4,4,7 ctrl
+type 7.5
+expect refused 0
+expect valid
+expect oriented
+expect counts 12 20 11
+undo
+expect counts 8 12 6
+# a line across the top, the right half down 3: a step; the wall the
+# step shows is there
+tool line
+click @4,0,8
+click @4,8,8
+esc
+tool push
+click @6,4,8
+move @6,4,7
+type 3
+expect valid
+expect oriented
+expect counts 12 18 8
+# a doorway notch: a rectangle at the front edge of the low step, down
+# 2: the front face loses that part
+tool rect
+click @5,0,5
+type 2,3
+tool push
+click @6,1,5
+move @6,1,4
+type 2
+expect valid
+expect oriented
+expect counts 20 30 12
+# a circle through the low step: a hole; all its walls look into it
+# (from the top: from here the tall block hides the low one)
+view top
+ortho 1
+tool circle
+click @6,5,5
+type 1
+tool push
+click @6.5,5,5
+type -5
+expect refused 0
+expect valid
+expect oriented
+expect counts 68 102 36
+# pushing the tall block's top 5 down would go 2 past the step's top
+# and turn its wall inside out: it stops at the step (offset limited),
+# and the two blocks join (one top face)
+view iso
+ortho 0
+tool push
+click @2,2,8
+type -5
+expect refused 0
+expect hint pushlim
+expect vcb 3.0mm
+expect valid
+expect oriented
+expect counts 64 96 34
+select all
+expect solid yes

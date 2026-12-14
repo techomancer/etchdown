@@ -1,0 +1,68 @@
+# UX_SPEC 14, walkthrough 1: block with hole, exactly as written.
+view iso
+# 1. R, click the origin, type 40,20 Enter
+tool rect
+move @0,0,0
+expect tip Origin
+click @0,0,0
+type 40,20
+expect counts 4 4 1
+# 2. P, click the face, type 10 Enter (up: toward the camera)
+tool push
+click @20,10,0
+type 10
+expect counts 8 12 6
+extents
+# 3. C, the top face's center by From Point from both edge midpoints
+tool circle
+move @20,0,10
+expect tip Midpoint
+rest
+move @40,10,10
+expect tip Midpoint
+rest
+move @30,5,10
+move @20,10,10
+expect tip From Point
+click @20,10,10
+type 3
+expect counts 32 36 7
+# 4. P, push the circle down until On Face shows on the bottom, click
+tool push
+click @20,10,10
+move @20,10,0
+expect tip On Face
+click @20,10,0
+expect counts 56 84 30
+expect valid
+# Pass: Tape Measure reads 40 x 20 x 10
+tool tape
+click @0,0,0
+click @40,0,0
+expect vcb 40.0mm
+click @40,0,0
+click @40,20,0
+expect vcb 20.0mm
+click @40,20,0
+click @40,20,10
+expect vcb 10.0mm
+# Pass: Entity Info reads 40 x 20 x 10 and a 3 mm radius, exact center
+tool select
+select all
+expect info Size: 40.0mm x 20.0mm x 10.0mm
+select none
+click @23,10,10
+expect info radius 3.0mm
+expect info Center: 20.0mm, 10.0mm, 10.0mm
+# Pass: undo four times: empty; redo four times: rebuilt
+undo
+undo
+undo
+undo
+expect counts 0 0 0
+redo
+redo
+redo
+redo
+expect counts 56 84 30
+expect valid

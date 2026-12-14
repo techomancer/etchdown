@@ -1,0 +1,38 @@
+# A curved surface (UX_SPEC 9.8): a cylinder's side is one surface (its
+# faces joined by soft, smooth edges).  One click of the Paint Bucket
+# paints all of it, not the top; the side is shaded smooth.
+size 800 600
+tool circle
+click @0,0,0
+type 20
+tool push
+click @0,0,0
+type 30
+tool select
+view iso
+extents
+style shaded
+tool bucket
+material Red CC3030
+click @-14,-14,15
+tool select
+click @-14,-14,15
+expect info Front: Red
+click @-19.5,-4,15
+expect info Front: Red
+click @-4,-19.5,15
+expect info Front: Red
+click @0,0,30
+expect info Front: Default
+# Ctrl: the faces joined to it with its material (the red side), not
+# the top
+select none
+tool bucket
+material Blue 3050C8
+click @-14,-14,15 ctrl
+tool select
+click @-4,-19.5,15
+expect info Front: Blue
+click @0,0,30
+expect info Front: Default
+expect valid

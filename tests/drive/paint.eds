@@ -1,0 +1,125 @@
+# The Paint Bucket (UX_SPEC 9.8) on a 40 x 20 x 10 box from the
+# front-left, above, in Shaded: one face, joined faces, all faces with
+# a material, the eyedropper, a group; the Materials window's New, Edit
+# and Delete; Monochrome, X-ray and Back Edges; save and open.
+size 800 600
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+tool select
+view iso
+extents
+style shaded
+# one face: the top, red (lit: 0.94 of CC3030)
+tool bucket
+expect hint paint
+material Red CC3030
+click @20,10,10
+expect pixel @20,10,10 #C02D2D 12
+tool select
+click @20,10,10
+expect info Front: Red
+expect info Back: Default
+# Ctrl: the faces joined to the front that have its material (the
+# default): all but the red top
+select none
+tool bucket
+material Blue 3050C8
+click @20,0,5 ctrl
+expect pixel @20,10,10 #C02D2D 12
+tool select
+click @20,0,5
+expect info Front: Blue
+click @0,10,5
+expect info Front: Blue
+# Shift: every face with that material (the 5 blue ones)
+select none
+tool bucket
+material Green 30A040
+click @0,10,5 shift
+tool select
+click @20,0,5
+expect info Front: Green
+# Alt: take the top's material, then paint the front with it
+select none
+tool bucket
+click @20,10,10 alt
+click @20,0,5
+tool select
+click @20,0,5
+expect info Front: Red
+# the default again: material -
+select none
+tool bucket
+material -
+click @20,0,5
+tool select
+click @20,0,5
+expect info Front: Default
+undo
+# Monochrome: no materials, the top as in plain Shaded
+style mono
+expect pixel @20,10,10 #F0F0F0 30
+style shaded
+expect pixel @20,10,10 #C02D2D 12
+# the Materials window: New, Edit (a name taken: refused), Delete (the
+# top gets the default)
+material new Steel 8899AA
+expect refused 0
+material edit Steel Iron 778899
+expect refused 0
+material edit Iron Red 000000
+expect refused 1
+material delete Red
+expect refused 0
+expect pixel @20,10,10 #F0F0F0 30
+undo
+expect pixel @20,10,10 #C02D2D 12
+# X-ray: the far bottom edge shows through the box
+expect pixel @20,20,0 #C02D2D 40
+style xray 1
+expect pixel @20,20,0 #000000 40
+style xray 0
+# Back Edges: dashed (black, then a gap: the top's red)
+style back 1
+expect pixel @18,20,0 #000000 40
+expect pixel @17,20,0 #C02D2D 40
+style back 0
+# a group's paint: its faces without one show it; Explode keeps it.
+# The left face's front gets the default first.
+tool bucket
+material -
+click @0,10,5
+tool select
+select all
+group
+tool bucket
+material Wood B4823C
+click @20,0,5
+tool select
+click @20,0,5
+expect info Material: Wood
+expect pixel @20,10,10 #C02D2D 12
+explode
+expect groups 0
+click @20,0,5
+expect info Front: Red
+click @0,10,5
+expect info Front: Wood
+expect info Back: Wood
+expect valid
+# saved, opened: the same paint
+save paint1.etd
+new
+open paint1.etd
+style shaded
+expect pixel @20,10,10 #C02D2D 12
+click @0,10,5
+expect info Front: Wood
+save paint2.etd
+expect samefile paint1.etd paint2.etd
+remove paint1.etd
+remove paint2.etd

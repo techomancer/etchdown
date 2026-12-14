@@ -1,0 +1,39 @@
+# The scale figure (UX_SPEC 4.4): a banana left of the bed, in the
+# picture only.  It is not geometry: not counted, not in the Solid
+# Inspector, not exported.  It stands on its tip and turns to the eye
+# about the blue axis: in Front view its right is red.
+bed 250x210x220
+banana 1
+view iso
+# a 20 mm cube on the bed
+tool rect
+click @100,100,0
+type 20,20
+extents
+tool push
+click @110,110,0
+type 20
+expect counts 8 12 6
+tool select
+select none
+view front
+extents
+zoom 14
+# see-through: in the middle of its body (26 mm right of its foot, 85
+# up) some pixels are its color (the best of 3 x 3), in Shaded yellow,
+# in Hidden Line white
+style shaded
+expect pixel @-84,100,85 #F4DC78 0
+style hidden
+expect pixel @-84,100,85 #FFFFFF 0
+style shaded
+# (off: t_soft.c checks that none of its pixels are drawn)
+expect counts 8 12 6
+expect solid yes
+expect issues none
+export stl etdban.stl
+new
+import etdban.stl
+enter
+expect counts 8 12 6
+remove etdban.stl

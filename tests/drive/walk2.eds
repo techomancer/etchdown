@@ -1,0 +1,22 @@
+# UX_SPEC 14, walkthrough 2: exact resize.
+view iso
+tool rect
+click @0,0,0
+type 30,12
+tool push
+click @15,6,0
+type 8
+extents
+# T, measure the long edge, type 75mm Enter, confirm Resize model
+tool tape
+click @0,0,0
+click @30,0,0
+expect vcb 30.0mm
+ask yes
+type 75mm
+expect valid
+# Pass: that edge is exactly 75 mm
+tool select
+select none
+click @37.5,0,0
+expect info Length: 75.0mm

@@ -1,0 +1,53 @@
+# Guides: Tape Measure from an edge (a guide line), from a point with
+# Ctrl (a guide point), re-entry, On Line and Intersection, select and
+# erase, Delete Guides by undo.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+extents
+tool tape
+click @10,0,10
+move @10,5,10
+type 5
+move @20,5,10
+expect tip On Line
+move @0,5,10
+expect tip Intersection
+click @40,20,10 ctrl
+move @40,20,0
+type 4
+type 6
+expect valid
+tool line
+move @0,5,10
+expect tip Intersection
+click @0,5,10
+move @40,5,10
+expect tip Intersection
+click @40,5,10
+expect counts 10 15 7
+expect valid
+undo
+expect counts 8 12 6
+tool select
+select none
+click @25,5,10
+expect sel 1
+erase
+expect sel 0
+tool line
+move @0,5,10
+expect tip On Edge
+undo
+move @0,5,10
+expect tip Intersection
+# Entity Info on guides
+tool select
+select none
+click @40,20,4
+expect info Guide Point
+expect info Position: 40.0mm, 20.0mm, 4.0mm

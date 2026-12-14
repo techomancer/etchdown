@@ -1,0 +1,101 @@
+# Tags, Hide, the Outliner (UX_SPEC 9.6, 11): two boxes grouped; one
+# tagged Lid and hidden; undo; saved and opened; deleted.
+view iso
+tool rect
+click @0,0,0
+type 20,20
+tool push
+click @10,10,0
+type 10
+tool select
+tclick @10,10,10
+group
+expect groups 1
+tool rect
+click @40,0,0
+type 20,20
+tool push
+click @50,10,0
+type 5
+tool select
+select none
+tclick @50,10,5
+group
+expect groups 2
+expect row 0 Model
+expect row 2 *Group
+tag new Lid
+tag new Base
+expect refused 0
+tag new Lid
+expect refused 1
+tag set Lid
+expect info Tag: Lid
+tag hide Lid
+expect sel 0
+select none
+click @50,10,5
+expect sel 0
+tag show Lid
+select none
+click @50,10,5
+expect sel 1
+expect info Tag: Lid
+undo
+select none
+click @50,10,5
+expect sel 0
+redo
+select none
+click @50,10,5
+expect info Tag: Lid
+# the tag survives copy and paste
+copy
+paste
+click @50,40,0
+expect groups 3
+expect info Tag: Lid
+tool select
+# Hide and Unhide All
+select none
+click @10,10,10
+hide
+select none
+click @10,10,10
+expect sel 0
+unhide
+select none
+click @10,10,10
+expect sel 1
+# saved and opened
+tag hide Lid
+save etdtags.etd
+open etdtags.etd
+expect groups 3
+select none
+click @50,10,5
+expect sel 0
+tag show Lid
+select none
+click @50,10,5
+expect info Tag: Lid
+tag rename Lid Top
+expect info Tag: Top
+tag delete Top
+expect refused 0
+select none
+click @50,10,5
+expect info Solid Group
+tag set Base
+tag set -
+expect valid
+remove etdtags.etd
+# the Outliner: a click opens the group a row lies in
+outline
+olpick 1
+expect row 1 *Group
+olpick 1 open
+expect path Model > Group
+expect row 1 *Group
+olpick 0
+expect row 0 *Model

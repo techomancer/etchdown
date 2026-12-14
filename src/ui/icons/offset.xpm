@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "offset": original art, made by tools/mkicons.py */
+static const char *const offset_xpm[] = {
+"24 24 4 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"                        ",
+"  kkkkkkkkkkkkkkkkkkkk  ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kcccrrrrrrrrrrrrccck  ",
+"  kcccrrrrrrrrrrrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrccccccccrrccck  ",
+"  kcccrrrrrrrrrrrrccck  ",
+"  kcccrrrrrrrrrrrrccck  ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kkkkkkkkkkkkkkkkkkkk  ",
+"                        ",
+"                        ",
+"                        "
+};

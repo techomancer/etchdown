@@ -1,0 +1,47 @@
+# a cylinder, then a box; the cylinder moved through the box; the box
+# less the cylinder: a round hole
+view iso
+tool circle
+click @80,20,0
+type 5
+tool push
+click @80,20,0
+type 30
+extents
+tool select
+select all
+group
+tool rect
+click @0,0,0
+type 40,40
+tool push
+click @20,20,0
+type 10
+tool select
+tclick @20,20,10
+group
+expect groups 2
+tool select
+click @80,20,30
+expect sel 1
+tool move
+click @80,20,0
+type <-60,0,0>
+expect groups 2
+select all
+solid subtract
+expect groups 1
+expect solid yes
+expect print none
+expect info Volume: 15223.5 mm
+expect valid
+undo
+select all
+solid union
+expect info Volume: 17552.9 mm
+expect print none
+undo
+select all
+solid intersect
+expect info Volume: 776.5 mm
+expect print none

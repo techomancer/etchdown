@@ -1,0 +1,822 @@
+/*
+ * msnap.c - the model as drawable batches, in world coordinates.
+ *
+ * The sets are walked from the root through their instances.  The
+ * active set (the editing context) is drawn as usual, with its
+ * selection; its groups too, in selection color when selected (plus
+ * their bounding box).  Everything outside the context is dimmed
+ * (UX_SPEC 9.2: the rest of the model fades).
+ */
+#include <math.h>
+#include <string.h>
+#include "port/ed_port.h"
+#include "render/msnap.h"
+#include "doc/material.h"
+
+/* what a set is to the context */
+enum { OUTSIDE, ACTIVE, INSIDE, PICKED };
+
+void ed_ms_init(ed_msnap *ms)
+{
+    memset(ms, 0, sizeof *ms);
+    ed_wm_init(&ms->mesh);
+}
+
+void ed_ms_free(ed_msnap *ms)
+{
+    ed_wm_free(&ms->mesh);
+    ed_free(ms->vmap);
+    ed_free(ms->sel);
+    ed_free(ms->hid);
+    ed_free(ms->dim);
+    ed_free(ms->pidx);
+    ed_free(ms->plen);
+    ed_free(ms->pnl);
+    ed_free(ms->gv);
+    ed_free(ms->gl);
+    ed_free(ms->gs);
+    ed_free(ms->gp);
+    ed_free(ms->gpsel);
+    ed_free(ms->pe);
+    ed_free(ms->pn);
+    ed_free(ms->pc);
+    ed_free(ms->po[0]);
+    ed_free(ms->po[1]);
+    ed_free(ms->po[2]);
+    ed_free(ms->aidx);
+    ed_free(ms->alen);
+    ed_free(ms->anl);
+    ed_free(ms->acls);
+    ed_free(ms->apl);
+    ed_free(ms->argb);
+    ed_free(ms->anrm);
+    ed_free(ms->ef);
+    ed_ms_init(ms);
+}
+
+static void ipush(int **a, int *n, int *cap, int v)
+{
+    if (*n == *cap) {
+        *cap = *cap ? 2 * *cap : 256;
+        *a = (int *)ed_realloc(*a, (size_t)*cap * sizeof(int));
+    }
+    (*a)[(*n)++] = v;
+}
+
+/* the side of face g (in set s) across coedge c's edge, from vertex
+   v, if that edge is smooth and between two faces: g's coedge there,
+   and through *n its normal (turned like f's, n0) added; 0 if not */
+static ed_h across(ed_eset *s, ed_h c, ed_v3 n0, ed_v3 *n)
+{
+    ed_h e = ED_GCP(s, c)->e, r = ED_GCP(s, c)->rn;
+    ed_v3 g;
+
+    if (!(ED_GEP(s, e)->fl & ED_E_SMOOTH) || r == c ||
+        ED_GCP(s, r)->rn != c)
+        return 0;
+    g = ED_GFP(s, ED_GLP(s, ED_GCP(s, r)->l)->f)->pl.n;
+    if (ed_v3_dot(g, n0) < 0.0)
+        g = ed_v3_scale(g, -1.0);
+    *n = ed_v3_add(*n, g);
+    return r;
+}
+
+/* the normal at the corner of face f where coedge c starts: f's and
+   those of the faces around that vertex joined to it by smooth edges
+   (local, not of unit length) */
+static ed_v3 corner(ed_eset *s, ed_h f, ed_h c)
+{
+    ed_v3 n0 = ED_GFP(s, f)->pl.n, n = n0;
+    ed_h v = ed_g_cfrom(s, c), k, cur, r;
+    int dir, i;
+
+    for (dir = 0; dir < 2; dir++) {
+        cur = dir == 0 ? c : ED_GCP(s, c)->p;
+        for (i = 0; i < 64; i++) {
+            r = across(s, cur, n0, &n);
+            if (r == 0)
+                break;
+            k = ED_GLP(s, ED_GCP(s, r)->l)->f;
+            if (k == f) {               /* all the way round */
+                n = ed_v3_sub(n, n0);
+                return n;
+            }
+            /* the other edge of that face at v */
+            cur = ed_g_cfrom(s, r) == v ? ED_GCP(s, r)->p :
+                  ED_GCP(s, r)->n;
+        }
+    }
+    return n;
+}
+
+static int root(int *up, int i)
+{
+    while (up[i] != i) {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    return i;
+}
+
+/* Soft edge i of s, at mesh vertices a and b, as a profile candidate
+   if exactly two faces meet there.  The world normals come from M times
+   two tangents of each face, so any affine M (a stretch, a mirror) gives
+   normals that compare right. */
+static void soft(ed_msnap *ms, ed_eset *s, const ed_m4 *M, ed_h i, int a,
+                 int b, int cls)
+{
+    const ed_gedge *e = ED_GEP(s, i);
+    ed_h c1 = e->c, c2;
+    ed_v3 t, n1, n2, tw;
+    int k;
+
+    if (c1 == 0 || (c2 = ED_GCP(s, c1)->rn) == c1 ||
+        ED_GCP(s, c2)->rn != c1)
+        return;
+    n1 = ED_GFP(s, ED_GLP(s, ED_GCP(s, c1)->l)->f)->pl.n;
+    n2 = ED_GFP(s, ED_GLP(s, ED_GCP(s, c2)->l)->f)->pl.n;
+    t = ed_v3_sub(ED_GVP(s, e->v[1])->p, ED_GVP(s, e->v[0])->p);
+    tw = ed_m4_dir(M, t);
+    if (ms->npe == ms->cappe) {
+        ms->cappe = ms->cappe ? 2 * ms->cappe : 64;
+        ms->pe = (int *)ed_realloc(ms->pe, (size_t)ms->cappe * 2 *
+                                   sizeof(int));
+        ms->pn = (ed_v3 *)ed_realloc(ms->pn, (size_t)ms->cappe * 2 *
+                                     sizeof(ed_v3));
+        ms->pc = (ed_u8 *)ed_realloc(ms->pc, (size_t)ms->cappe);
+    }
+    k = ms->npe++;
+    ms->pe[2 * k] = a;
+    ms->pe[2 * k + 1] = b;
+    ms->pn[2 * k] = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n1, t)));
+    ms->pn[2 * k + 1] = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n2, t)));
+    ms->pc[k] = (ed_u8)cls;
+}
+
+/* The two polygons of the all-faces batch at edge e (pmap: face ->
+   polygon, or NULL), for the mesh edge just added: -1, -1 unless
+   exactly two faces meet there. */
+static void edge_faces(ed_msnap *ms, ed_eset *s, const ed_gedge *e,
+                       const int *pmap)
+{
+    ed_h c1 = e->c, c2;
+    int a = -1, b = -1;
+
+    if (pmap != NULL && c1 != 0 && (c2 = ED_GCP(s, c1)->rn) != c1 &&
+        ED_GCP(s, c2)->rn == c1) {
+        a = pmap[ED_GLP(s, ED_GCP(s, c1)->l)->f];
+        b = pmap[ED_GLP(s, ED_GCP(s, c2)->l)->f];
+    }
+    ipush(&ms->ef, &ms->nef, &ms->capef, a);
+    ipush(&ms->ef, &ms->nef, &ms->capef, b);
+}
+
+/* the active set's vertices into the mesh: ms->vmap */
+static void active_verts(ed_msnap *ms, ed_eset *s, const ed_m4 *M)
+{
+    int nv = ED_GN(s, ED_GV), i;
+
+    if (nv > ms->capvm) {
+        ms->capvm = nv + nv / 2;
+        ms->vmap = (int *)ed_realloc(ms->vmap, (size_t)ms->capvm *
+                                     sizeof(int));
+    }
+    for (i = 1; i < nv; i++)
+        ms->vmap[i] = ed_g_alive(s, ED_GV, (ed_h)i) ?
+                      ed_wm_vert(&ms->mesh, ed_m4_point(M, ED_GVP(s, i)->p)) :
+                      -1;
+}
+
+/* the active set's own edges, as parts (its connected pieces); v0: the
+   mesh's first vertex of this set (active_verts) */
+static void active(ed_msnap *ms, ed_model *m, const ed_m4 *M,
+                   int show_hidden, int v0, const int *pmap)
+{
+    ed_eset *s = m->as;
+    int ne = ED_GN(s, ED_GE);
+    int i, k, a, b, *up, *cnt, *order, *rootof;
+    ed_u32 hide = ED_E_HIDDEN | ED_E_SOFT;
+    const ed_gedge *e;
+
+    up = (int *)ed_malloc((size_t)(ms->mesh.nv - v0 + 1) * sizeof(int));
+    for (i = 0; i < ms->mesh.nv - v0; i++)
+        up[i] = i;
+    for (i = 1; i < ne; i++) {
+        e = ED_GEP(s, i);
+        if (!(e->fl & ED_ALIVE) || (e->fl & hide))
+            continue;
+        a = root(up, ms->vmap[e->v[0]] - v0);
+        b = root(up, ms->vmap[e->v[1]] - v0);
+        if (a != b)
+            up[a] = b;
+    }
+    cnt = (int *)ed_calloc((size_t)(ms->mesh.nv - v0) + 2, sizeof(int));
+    order = (int *)ed_malloc((size_t)ne * sizeof(int));
+    rootof = (int *)ed_malloc((size_t)ne * sizeof(int));
+    for (i = 1; i < ne; i++) {
+        e = ED_GEP(s, i);
+        rootof[i] = -1;
+        if (!(e->fl & ED_ALIVE))
+            continue;
+        a = ms->vmap[e->v[0]];
+        b = ms->vmap[e->v[1]];
+        if (ed_md_sel(m, ED_SK_EDGE, (ed_h)i)) {
+            ipush(&ms->sel, &ms->nsel, &ms->capsel, a);
+            ipush(&ms->sel, &ms->nsel, &ms->capsel, b);
+        }
+        if ((e->fl & hide) == ED_E_SOFT &&
+            !ed_md_sel(m, ED_SK_EDGE, (ed_h)i))
+            soft(ms, s, M, (ed_h)i, a, b, 0);
+        if (e->fl & hide) {
+            if (show_hidden) {
+                ipush(&ms->hid, &ms->nhid, &ms->caphid, a);
+                ipush(&ms->hid, &ms->nhid, &ms->caphid, b);
+            }
+            continue;
+        }
+        rootof[i] = root(up, a - v0);
+        cnt[rootof[i] + 1]++;
+    }
+    for (i = 1; i <= ms->mesh.nv - v0; i++)    /* counting sort */
+        cnt[i] += cnt[i - 1];
+    for (i = 1; i < ne; i++)
+        if (rootof[i] >= 0)
+            order[cnt[rootof[i]]++] = i;
+    for (i = 0, k = -1; i < cnt[ms->mesh.nv - v0]; i++) {
+        e = ED_GEP(s, order[i]);
+        if (rootof[order[i]] != k) {
+            k = rootof[order[i]];
+            ed_wm_part(&ms->mesh);
+        }
+        ed_wm_edge(&ms->mesh, ms->vmap[e->v[0]], ms->vmap[e->v[1]]);
+        edge_faces(ms, s, e, pmap);
+    }
+    ed_free(up);
+    ed_free(cnt);
+    ed_free(order);
+    ed_free(rootof);
+}
+
+/* the bounding box of a set's vertices after M, in the selection */
+static void picked_box(ed_msnap *ms, ed_eset *s, const ed_m4 *M)
+{
+    static const int ed[24] = { 0, 1, 2, 3, 4, 5, 6, 7, 0, 2, 1, 3,
+                                4, 6, 5, 7, 0, 4, 1, 5, 2, 6, 3, 7 };
+    ed_v3 lo, hi, p;
+    int i, k, v0, any = 0;
+
+    lo = hi = ed_v3_make(0, 0, 0);
+    for (i = 1; i < ED_GN(s, ED_GV); i++) {
+        if (!ed_g_alive(s, ED_GV, (ed_h)i))
+            continue;
+        p = ED_GVP(s, i)->p;
+        if (!any) {
+            lo = hi = p;
+            any = 1;
+        }
+        lo = ed_v3_make(ED_MIN(lo.x, p.x), ED_MIN(lo.y, p.y),
+                        ED_MIN(lo.z, p.z));
+        hi = ed_v3_make(ED_MAX(hi.x, p.x), ED_MAX(hi.y, p.y),
+                        ED_MAX(hi.z, p.z));
+    }
+    if (!any)
+        return;
+    v0 = ms->mesh.nv;
+    for (k = 0; k < 8; k++)
+        ed_wm_vert(&ms->mesh, ed_m4_point(M, ed_v3_make(k & 1 ? hi.x : lo.x,
+                                                        k & 2 ? hi.y : lo.y,
+                                                        k & 4 ? hi.z :
+                                                        lo.z)));
+    for (k = 0; k < 24; k++)
+        ipush(&ms->sel, &ms->nsel, &ms->capsel, v0 + ed[k]);
+}
+
+/* a set's own edges, not the active one: dimmed, normal or selected;
+   vm: its vertices in the mesh so far (-1: not yet) */
+static void other(ed_msnap *ms, ed_eset *s, const ed_m4 *M, int st, int *vm,
+                  const int *pmap)
+{
+    const ed_gedge *e;
+    int i, first = 1;
+
+    for (i = 1; i < ED_GN(s, ED_GE); i++) {
+        e = ED_GEP(s, i);
+        if (!(e->fl & ED_ALIVE) || (e->fl & ED_E_HIDDEN))
+            continue;
+        if (vm[e->v[0]] < 0)
+            vm[e->v[0]] = ed_wm_vert(&ms->mesh, ed_m4_point(M,
+                                     ED_GVP(s, e->v[0])->p));
+        if (vm[e->v[1]] < 0)
+            vm[e->v[1]] = ed_wm_vert(&ms->mesh, ed_m4_point(M,
+                                     ED_GVP(s, e->v[1])->p));
+        if (e->fl & ED_E_SOFT) {
+            soft(ms, s, M, (ed_h)i, vm[e->v[0]], vm[e->v[1]],
+                 st == OUTSIDE ? 1 : st == PICKED ? 2 : 0);
+            continue;
+        }
+        if (st == OUTSIDE) {
+            ipush(&ms->dim, &ms->ndim, &ms->capdim, vm[e->v[0]]);
+            ipush(&ms->dim, &ms->ndim, &ms->capdim, vm[e->v[1]]);
+        } else if (st == PICKED) {
+            ipush(&ms->sel, &ms->nsel, &ms->capsel, vm[e->v[0]]);
+            ipush(&ms->sel, &ms->nsel, &ms->capsel, vm[e->v[1]]);
+        } else {
+            if (first)
+                ed_wm_part(&ms->mesh);
+            first = 0;
+            ed_wm_edge(&ms->mesh, vm[e->v[0]], vm[e->v[1]]);
+            edge_faces(ms, s, e, pmap);
+        }
+    }
+}
+
+static int froot(int *up, int i)
+{
+    while (up[i] != i) {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    return i;
+}
+
+/* Which faces of s belong to a closed solid: a set of faces joined at
+   edges where each edge has exactly two faces that run it opposite
+   ways.  up[f] becomes the solid's id for each face f, open[id] is 1
+   where it is not closed. */
+static void solids(ed_eset *s, int *up, unsigned char *open)
+{
+    const ed_gedge *e;
+    ed_h c1, c2, c;
+    int i, nf = ED_GN(s, ED_GF), f1, f2;
+
+    for (i = 0; i < nf; i++) {
+        up[i] = i;
+        open[i] = 0;
+    }
+    for (i = 1; i < ED_GN(s, ED_GE); i++) {
+        e = ED_GEP(s, i);
+        if (!(e->fl & ED_ALIVE) || (c1 = e->c) == 0)
+            continue;
+        c2 = ED_GCP(s, c1)->rn;
+        f1 = (int)ED_GLP(s, ED_GCP(s, c1)->l)->f;
+        f2 = (int)ED_GLP(s, ED_GCP(s, c2)->l)->f;
+        if (c2 == c1 || ED_GCP(s, c2)->rn != c1 || f1 == f2 ||
+            (ED_GCP(s, c1)->fl & ED_C_REV) ==
+            (ED_GCP(s, c2)->fl & ED_C_REV)) {
+            /* a border, a fin, or two faces at odds: no solid here */
+            c = c1;
+            do {
+                open[(int)ED_GLP(s, ED_GCP(s, c)->l)->f] = 1;
+                c = ED_GCP(s, c)->rn;
+            } while (c != c1);
+        }
+        if (c2 != c1 && f1 != f2) {
+            f1 = froot(up, f1);
+            f2 = froot(up, f2);
+            if (f1 != f2)
+                up[f1] = f2;
+        }
+    }
+    for (i = 1; i < nf; i++)
+        if (open[i])
+            open[froot(up, i)] = 1;
+}
+
+/* every face of s, after M, into the all-faces batch, each with its
+   plane; faded outside the editing context; the faces of closed solids
+   marked, so the far side of a solid is not drawn.  vm: the set's
+   vertices in the mesh so far (-1: not yet).  Returns each face's
+   polygon in the batch (-1: none), to free; NULL if s has no face. */
+static int *faces_of(ed_msnap *ms, ed_model *m, ed_eset *s, const ed_m4 *M,
+                     int st, int *vm, ed_u32 imat)
+{
+    int *up, *pmap, nf = ED_GN(s, ED_GF), i, j, k, r;
+    int first = ms->nanl, *fidx, n0;
+    unsigned char *open;
+    double *vol, *pl, len, sgn, nx, ny, nz, cof[3][3], *q, mm[3][3];
+    ed_u32 fm;
+    int smooth;
+    ed_v3 cn;
+    ed_v3 a, b;
+    ed_h l, c0, c, v;
+
+    if (s->p[ED_GF].live <= 0)
+        return NULL;
+    ed_m4_lin3(M, mm);
+    /* a mirror turns a face's loop the other way: its front is still
+       where the transformed normal points */
+    sgn = mm[0][0] * (mm[1][1] * mm[2][2] - mm[1][2] * mm[2][1]) -
+          mm[0][1] * (mm[1][0] * mm[2][2] - mm[1][2] * mm[2][0]) +
+          mm[0][2] * (mm[1][0] * mm[2][1] - mm[1][1] * mm[2][0]) < 0.0 ?
+          -1.0 : 1.0;
+    /* normals go by the cofactors (the inverse transpose, times the
+       determinant: sgn makes it the right way) */
+    for (j = 0; j < 3; j++)
+        for (k = 0; k < 3; k++)
+            cof[j][k] = sgn * (mm[(j + 1) % 3][(k + 1) % 3] *
+                               mm[(j + 2) % 3][(k + 2) % 3] -
+                               mm[(j + 1) % 3][(k + 2) % 3] *
+                               mm[(j + 2) % 3][(k + 1) % 3]);
+    up = (int *)ed_malloc((size_t)(nf + 1) * sizeof(int));
+    fidx = (int *)ed_malloc((size_t)(nf + 1) * sizeof(int));
+    pmap = (int *)ed_malloc((size_t)(nf + 1) * sizeof(int));
+    open = (unsigned char *)ed_malloc((size_t)nf + 1);
+    vol = (double *)ed_calloc((size_t)nf + 1, sizeof(double));
+    for (i = 0; i < nf; i++)
+        pmap[i] = -1;
+    solids(s, up, open);
+    for (i = 1; i < nf; i++) {
+        if (!ed_g_alive(s, ED_GF, (ed_h)i))
+            continue;
+        k = 0;
+        nx = ny = nz = 0.0;
+        n0 = ms->naidx;
+        smooth = 0;
+        for (l = ED_GFP(s, i)->l; l != 0 && !smooth; l = ED_GLP(s, l)->n) {
+            c0 = c = ED_GLP(s, l)->c;
+            do {
+                smooth |= (ED_GEP(s, ED_GCP(s, c)->e)->fl & ED_E_SMOOTH) !=
+                          0;
+                c = ED_GCP(s, c)->n;
+            } while (c != c0 && !smooth);
+        }
+        for (l = ED_GFP(s, i)->l; l != 0; l = ED_GLP(s, l)->n, k++) {
+            ipush(&ms->alen, &ms->nalen, &ms->capalen, ed_g_llen(s, l));
+            c0 = c = ED_GLP(s, l)->c;
+            j = ms->naidx;
+            do {
+                v = ed_g_cfrom(s, c);
+                if (vm[v] < 0)
+                    vm[v] = ed_wm_vert(&ms->mesh, ed_m4_point(M,
+                                       ED_GVP(s, v)->p));
+                ipush(&ms->aidx, &ms->naidx, &ms->capaidx, vm[v]);
+                if (ms->naidx > ms->capanrm) {
+                    ms->capanrm = ms->capaidx;
+                    ms->anrm = (double *)ed_realloc(ms->anrm,
+                                                    (size_t)ms->capanrm * 3 *
+                                                    sizeof(double));
+                }
+                q = ms->anrm + 3 * (ms->naidx - 1);
+                if (smooth) {
+                    cn = corner(s, (ed_h)i, c);
+                    q[0] = cof[0][0] * cn.x + cof[0][1] * cn.y +
+                           cof[0][2] * cn.z;
+                    q[1] = cof[1][0] * cn.x + cof[1][1] * cn.y +
+                           cof[1][2] * cn.z;
+                    q[2] = cof[2][0] * cn.x + cof[2][1] * cn.y +
+                           cof[2][2] * cn.z;
+                    len = sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2]);
+                    if (len > 0.0) {
+                        q[0] /= len;
+                        q[1] /= len;
+                        q[2] /= len;
+                    }
+                } else {
+                    q[0] = q[1] = q[2] = 0.0;
+                }
+                c = ED_GCP(s, c)->n;
+            } while (c != c0);
+            /* Newell over every loop: twice the face's area vector
+               (holes turn the other way and take theirs off) */
+            for (r = j; r < ms->naidx; r++) {
+                a = ms->mesh.v[ms->aidx[r]];
+                b = ms->mesh.v[ms->aidx[r + 1 < ms->naidx ? r + 1 : j]];
+                nx += (a.y - b.y) * (a.z + b.z);
+                ny += (a.z - b.z) * (a.x + b.x);
+                nz += (a.x - b.x) * (a.y + b.y);
+            }
+        }
+        ipush(&ms->anl, &ms->nanl, &ms->capanl, k);
+        if (ms->nanl > ms->capacls) {
+            ms->capacls = ms->capanl;
+            ms->acls = (unsigned char *)ed_realloc(ms->acls,
+                                                   (size_t)ms->capacls);
+            ms->apl = (double *)ed_realloc(ms->apl, (size_t)ms->capacls *
+                                           4 * sizeof(double));
+            ms->argb = (unsigned long *)ed_realloc(ms->argb,
+                                                   (size_t)ms->capacls * 2 *
+                                                   sizeof(unsigned long));
+        }
+        /* its paint: its own, else the group's (inherited) */
+        fm = ED_GFP(s, i)->mat;
+        ms->argb[2 * (ms->nanl - 1)] =
+            ed_md_mat_rgb(m, ED_FM_FRONT(fm) ? ED_FM_FRONT(fm) : imat, 0);
+        ms->argb[2 * (ms->nanl - 1) + 1] =
+            ed_md_mat_rgb(m, ED_FM_BACK(fm) ? ED_FM_BACK(fm) : imat, 1);
+        ms->acls[ms->nanl - 1] = (unsigned char)((st == OUTSIDE ?
+                                                  ED_FC_FADED :
+                                                  ED_FC_NORMAL) |
+                                                 (smooth ? ED_FC_SMOOTH :
+                                                  0));
+        fidx[ms->nanl - 1 - first] = i;
+        pmap[i] = ms->nanl - 1;
+        pl = ms->apl + 4 * (ms->nanl - 1);
+        len = sqrt(nx * nx + ny * ny + nz * nz);
+        a = ms->mesh.v[ms->aidx[n0]];
+        if (len > 0.0) {
+            pl[0] = sgn * nx / len;
+            pl[1] = sgn * ny / len;
+            pl[2] = sgn * nz / len;
+        } else {
+            pl[0] = pl[1] = 0.0;
+            pl[2] = 1.0;
+        }
+        pl[3] = pl[0] * a.x + pl[1] * a.y + pl[2] * a.z;
+        /* six times the volume its solid holds, if the normals point
+           out of it */
+        vol[froot(up, i)] += pl[3] * len;
+    }
+    for (k = first; k < ms->nanl; k++) {
+        r = froot(up, fidx[k - first]);
+        if (!open[r] && vol[r] != 0.0)
+            ms->acls[k] |= vol[r] > 0.0 ? ED_FC_CULLB : ED_FC_CULLF;
+    }
+    ed_free(up);
+    ed_free(fidx);
+    ed_free(open);
+    ed_free(vol);
+    return pmap;
+}
+
+/* onpath: s is an ancestor of the active set (on the context path) */
+static void walk(ed_msnap *ms, ed_model *m, ed_eset *s, const ed_m4 *M,
+                 int st, int depth, int onpath, int show_hidden, ed_u32 imat)
+{
+    ed_m4 A, B;
+    ed_eset *d;
+    int i, cst, cpath, *vm, *pmap, v0 = ms->mesh.nv, nv = ED_GN(s, ED_GV);
+
+    if (depth > ED_MD_DEPTH)
+        return;
+    /* the vertices once for edges and faces; the faces first: the
+       edges note the two faces they lie between */
+    if (st == ACTIVE) {
+        active_verts(ms, s, M);
+        pmap = faces_of(ms, m, s, M, st, ms->vmap, imat);
+        active(ms, m, M, show_hidden, v0, pmap);
+    } else {
+        vm = (int *)ed_malloc((size_t)(nv + 1) * sizeof(int));
+        for (i = 0; i <= nv; i++)
+            vm[i] = -1;
+        pmap = faces_of(ms, m, s, M, st, vm, imat);
+        other(ms, s, M, st, vm, pmap);
+        ed_free(vm);
+    }
+    ed_free(pmap);
+    for (i = 1; i < ED_GN(s, ED_GI); i++) {
+        if (!ed_g_alive(s, ED_GI, (ed_h)i) ||
+            ed_g_ihidden(&m->s, ED_GIP(s, i)) ||
+            (int)ED_GIP(s, i)->def >= m->nsets)
+            continue;
+        d = m->sets[ED_GIP(s, i)->def];
+        ed_g_instm(s, (ed_h)i, &A);
+        ed_m4_mul(&B, M, &A);
+        cpath = 0;
+        if (st == ACTIVE) {
+            cst = ed_md_sel(m, ED_SK_INST, (ed_h)i) ? PICKED : INSIDE;
+        } else if (onpath && m->path[depth] == (ed_h)i) {
+            cpath = depth + 1 < m->npath;
+            cst = cpath ? OUTSIDE : ACTIVE;
+        } else {
+            cst = st;
+        }
+        if (cst == PICKED)
+            picked_box(ms, d, &B);
+        walk(ms, m, d, &B, cst, depth + 1, cpath, show_hidden,
+             ed_g_matok(&m->s, ED_GIP(s, i)->mat) ? ED_GIP(s, i)->mat :
+             imat);
+    }
+}
+
+#define GUIDE_LEN 1.0e6      /* a guide line drawn this far each way, mm */
+
+static int gvert(ed_msnap *ms, ed_v3 p)
+{
+    if (ms->ngv == ms->capgv) {
+        ms->capgv = ms->capgv ? 2 * ms->capgv : 64;
+        ms->gv = (ed_v3 *)ed_realloc(ms->gv, (size_t)ms->capgv *
+                                     sizeof(ed_v3));
+    }
+    ms->gv[ms->ngv] = p;
+    return ms->ngv++;
+}
+
+/* the active set's guides, in world space */
+static void guides(ed_msnap *ms, ed_model *m)
+{
+    ed_eset *s = m->as;
+    const ed_gguide *g;
+    ed_v3 p, d;
+    int i, a, b, sel;
+
+    ms->ngv = ms->ngl = ms->ngs = ms->ngp = 0;
+    for (i = 1; i < ED_GN(s, ED_GG); i++) {
+        if (!ed_g_alive(s, ED_GG, (ed_h)i))
+            continue;
+        g = ED_GGP(s, i);
+        sel = ed_md_sel(m, ED_SK_GUIDE, (ed_h)i);
+        p = ed_m4_point(&m->axf, g->p);
+        if (g->fl & ED_D_POINT) {
+            if (ms->ngp == ms->capgp) {
+                ms->capgp = ms->capgp ? 2 * ms->capgp : 32;
+                ms->gp = (ed_v3 *)ed_realloc(ms->gp, (size_t)ms->capgp *
+                                             sizeof(ed_v3));
+                ms->gpsel = (ed_u8 *)ed_realloc(ms->gpsel,
+                                                (size_t)ms->capgp);
+            }
+            ms->gp[ms->ngp] = p;
+            ms->gpsel[ms->ngp++] = (ed_u8)sel;
+            continue;
+        }
+        d = ed_v3_norm(ed_m4_dir(&m->axf, g->d));
+        a = gvert(ms, ed_v3_sub(p, ed_v3_scale(d, GUIDE_LEN)));
+        b = gvert(ms, ed_v3_add(p, ed_v3_scale(d, GUIDE_LEN)));
+        if (sel) {
+            ipush(&ms->gs, &ms->ngs, &ms->capgs, a);
+            ipush(&ms->gs, &ms->ngs, &ms->capgs, b);
+        } else {
+            ipush(&ms->gl, &ms->ngl, &ms->capgl, a);
+            ipush(&ms->gl, &ms->ngl, &ms->capgl, b);
+        }
+    }
+}
+
+int ed_ms_marks(const ed_msnap *ms, const ed_camera *c, ed_oitem *ov,
+                int max)
+{
+    double x, y;
+    int i, n = 0;
+
+    for (i = 0; i < ms->ngp && n < max; i++) {
+        if (!ed_cam_project(c, ms->gp[i], &x, &y))
+            continue;
+        memset(&ov[n], 0, sizeof ov[n]);
+        ov[n].kind = ED_OV_GLYPH;
+        ov[n].x0 = (int)(x + 0.5);
+        ov[n].y0 = (int)(y + 0.5);
+        ov[n].shape = ED_GL_CROSS;
+        ov[n].color = ms->gpsel[i] ? ED_COL_SELECT : ED_COL_GUIDE;
+        n++;
+    }
+    return n;
+}
+
+void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
+{
+    ed_eset *s = m->as;
+    ed_m4 I;
+    int i, k, nf;
+    ed_h l, c0, c;
+
+    ed_wm_free(&ms->mesh);
+    ms->nsel = ms->nhid = ms->ndim = ms->npidx = ms->nplen = ms->npnl = 0;
+    ms->npe = ms->npo[0] = ms->npo[1] = ms->npo[2] = 0;
+    ms->naidx = ms->nalen = ms->nanl = 0;
+    ms->nef = 0;
+    ed_m4_ident(&I);
+    walk(ms, m, &m->s, &I, m->npath == 0 ? ACTIVE : OUTSIDE, 0,
+         m->npath > 0, show_hidden, 0);
+
+    /* selected faces and the tool's face, in the active set */
+    nf = ED_GN(s, ED_GF);
+    for (i = 1; i < nf; i++) {
+        if ((!ed_md_sel(m, ED_SK_FACE, (ed_h)i) && (ed_h)i != hface) ||
+            !ed_g_alive(s, ED_GF, (ed_h)i))
+            continue;
+        k = 0;
+        for (l = ED_GFP(s, i)->l; l != 0; l = ED_GLP(s, l)->n, k++) {
+            ipush(&ms->plen, &ms->nplen, &ms->capplen,
+                  ed_g_llen(s, l));
+            c0 = c = ED_GLP(s, l)->c;
+            do {
+                ipush(&ms->pidx, &ms->npidx, &ms->cappidx,
+                      ms->vmap[ed_g_cfrom(s, c)]);
+                c = ED_GCP(s, c)->n;
+            } while (c != c0);
+        }
+        ipush(&ms->pnl, &ms->npnl, &ms->cappnl, k);
+    }
+
+    ms->selb.v = ms->hidb.v = ms->dimb.v = ms->mesh.v;
+    ms->selb.nv = ms->hidb.nv = ms->dimb.nv = ms->mesh.nv;
+    ms->selb.e = ms->sel;
+    ms->selb.ne = ms->nsel / 2;
+    ms->selb.color = ED_COL_SELECT;
+    ms->selb.dash = ED_DASH_SOLID;
+    ms->selb.width = 1;
+    ms->hidb.e = ms->hid;
+    ms->hidb.ne = ms->nhid / 2;
+    ms->hidb.color = ED_COL_EDGE;
+    ms->hidb.dash = ED_DASH_SHORT;
+    ms->hidb.width = 1;
+    ms->dimb.e = ms->dim;
+    ms->dimb.ne = ms->ndim / 2;
+    ms->dimb.color = ED_COL_GUIDE;
+    ms->dimb.dash = ED_DASH_SOLID;
+    ms->dimb.width = 1;
+    guides(ms, m);
+    ms->guib.v = ms->gselb.v = ms->gv;
+    ms->guib.nv = ms->gselb.nv = ms->ngv;
+    ms->guib.e = ms->gl;
+    ms->guib.ne = ms->ngl / 2;
+    ms->guib.color = ED_COL_GUIDE;
+    ms->guib.dash = ED_DASH_LONG;
+    ms->guib.width = 1;
+    ms->gselb.e = ms->gs;
+    ms->gselb.ne = ms->ngs / 2;
+    ms->gselb.color = ED_COL_SELECT;
+    ms->gselb.dash = ED_DASH_LONG;
+    ms->gselb.width = 1;
+    ms->faces.v = ms->mesh.v;
+    ms->faces.nv = ms->mesh.nv;
+    ms->faces.idx = ms->pidx;
+    ms->faces.llen = ms->plen;
+    ms->faces.nloop = ms->pnl;
+    ms->faces.np = ms->npnl;
+    ms->faces.color = ED_COL_SELECT;
+    ms->faces.cls = NULL;
+    ms->faces.pl = NULL;
+    ms->faces.rgb = NULL;
+    ms->faces.mrgb = NULL;
+    ms->faces.vn = NULL;
+    ms->faces.xv = NULL;
+    ms->faces.nxv = 0;
+    ms->allf.v = ms->mesh.v;
+    ms->allf.nv = ms->mesh.nv;
+    ms->allf.idx = ms->aidx;
+    ms->allf.llen = ms->alen;
+    ms->allf.nloop = ms->anl;
+    ms->allf.np = ms->nanl;
+    ms->allf.color = ED_COL_WHITE;
+    ms->allf.cls = ms->acls;
+    ms->allf.pl = ms->apl;
+    ms->allf.rgb = NULL;
+    ms->allf.mrgb = ms->argb;
+    ms->allf.vn = ms->anrm;
+    ms->allf.xv = NULL;
+    ms->allf.nxv = 0;
+    for (i = 0; i < 3; i++) {
+        ms->profb[i].v = ms->mesh.v;
+        ms->profb[i].nv = ms->mesh.nv;
+        ms->profb[i].e = ms->po[i];
+        ms->profb[i].ne = 0;
+        ms->profb[i].color = i == 1 ? ED_COL_GUIDE :
+                             i == 2 ? ED_COL_SELECT : ED_COL_EDGE;
+        ms->profb[i].dash = ED_DASH_SOLID;
+        ms->profb[i].width = 1;
+    }
+}
+
+void ed_ms_profile(ed_msnap *ms, const ed_camera *c)
+{
+    const ed_v3 *v = ms->mesh.v;
+    ed_v3 d;
+    double s1, s2, e;
+    int i, k, a, b;
+
+    ms->npo[0] = ms->npo[1] = ms->npo[2] = 0;
+    for (i = 0; i < ms->npe; i++) {
+        a = ms->pe[2 * i];
+        b = ms->pe[2 * i + 1];
+        if (c->ortho)
+            d = c->fwd;
+        else
+            d = ed_v3_sub(ed_v3_scale(ed_v3_add(v[a], v[b]), 0.5), c->eye);
+        /* one face toward the eye, the other away; a face seen edge-on
+           (as in a plan view of a cylinder) makes no profile */
+        e = 1.0e-9 * ed_v3_len(d);
+        s1 = ed_v3_dot(ms->pn[2 * i], d);
+        s2 = ed_v3_dot(ms->pn[2 * i + 1], d);
+        s1 /= ed_v3_len(ms->pn[2 * i]) + 1.0e-300;
+        s2 /= ed_v3_len(ms->pn[2 * i + 1]) + 1.0e-300;
+        if (!((s1 > e && s2 < -e) || (s1 < -e && s2 > e)))
+            continue;
+        k = ms->pc[i];
+        ipush(&ms->po[k], &ms->npo[k], &ms->cappo[k], a);
+        ipush(&ms->po[k], &ms->npo[k], &ms->cappo[k], b);
+    }
+    for (k = 0; k < 3; k++) {
+        ms->profb[k].v = ms->mesh.v;
+        ms->profb[k].nv = ms->mesh.nv;
+        ms->profb[k].e = ms->po[k];
+        ms->profb[k].ne = ms->npo[k] / 2;
+    }
+}
+
+void ed_ms_attach(ed_msnap *ms, ed_scene *scn, int show_hidden)
+{
+    int k = 0;
+
+    ed_scn_set_mesh(scn, &ms->mesh);
+    scn->ef = ms->ef;
+    scn->xb[k++] = &ms->dimb;
+    scn->xb[k++] = &ms->profb[1];
+    scn->xb[k++] = &ms->guib;
+    scn->xb[k++] = &ms->profb[0];
+    scn->xb[k++] = &ms->gselb;
+    scn->xb[k++] = &ms->selb;
+    scn->xb[k++] = &ms->profb[2];
+    if (show_hidden)
+        scn->xb[k++] = &ms->hidb;
+    scn->nxb = k;
+}

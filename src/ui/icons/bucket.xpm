@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "paintBucket": original art, made by tools/mkicons.py */
+static const char *const bucket_xpm[] = {
+"24 24 4 1",
+"  c None",
+"b c #0000CC",
+"k c #000000",
+"l c #C8C8C8",
+"                        ",
+"         kkkkkkk        ",
+"       kkk     kkk      ",
+"      k           k     ",
+"     k             k    ",
+"    k               k   ",
+"    k   kkkkkkkkk   k   ",
+"   k kkkkbbbbbbbkkkk k  ",
+"   kkkbbbbbbbbbbbbbkkk  ",
+"   kkbbbbbbbbbbbbbbbkk  ",
+"    kkbbbbbbbbbbbbbkk   ",
+"    kkkkkbbbbbbbkkkk    ",
+"    kbklkkkkkkkkkllk    ",
+"    kbkllllllllllllk    ",
+"    kbkllllllllllllk    ",
+"    kbklllllllllllk     ",
+"    kbklllllllllllk     ",
+"    kkklllllllllllk     ",
+"     kklllllllllllk     ",
+"      kllllllllllk      ",
+"       klllllllllk      ",
+"       kkkkkkkkkkk      ",
+"        kkkkkkkkk       ",
+"                        "
+};

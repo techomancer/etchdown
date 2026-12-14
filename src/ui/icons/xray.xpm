@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "xray": original art, made by tools/mkicons.py */
+static const char *const xray_xpm[] = {
+"24 24 3 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kkc c c c c kk ",
+"        k k c c c c k k ",
+"       k ckc c c c k ck ",
+"      k c k c c c k c k ",
+"     k c ckc c c k c ck ",
+"    k c c k c c k c c k ",
+"   kkkkkkkkkkkkk c c ck ",
+"   kc c c k c ckc c c k ",
+"   k c c ckc c k c c ck ",
+"   kc c c k c ckc c c k ",
+"   k c c ckc c k c c ck ",
+"   kc c c kkkkkkkkkkkkk ",
+"   k c c k c c k c c k  ",
+"   kc c k c c ckc c k   ",
+"   k c k c c c k c k    ",
+"   kc k c c c ckc k     ",
+"   k k c c c c k k      ",
+"   kk c c c c ckk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

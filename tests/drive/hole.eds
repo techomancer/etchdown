@@ -1,0 +1,32 @@
+# Triple-click selects through a hole: the hole's rim shares no vertex
+# with the outer edges, only the face.  A 40x20x10 block with a 12 mm
+# hole made a component takes the hole's walls with it (it left them in
+# the model before, and STL copies came out open).
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @5,5,0
+type 10
+extents
+tool circle
+click @20,10,10
+type 6
+tool push
+click @20,10,10
+type -10
+expect counts 56 84 30
+expect solid yes
+tool select
+tclick @5,5,10
+expect sel 114
+component
+expect counts 0 0 0
+expect info Solid Component
+tool move
+click @0,0,0 ctrl
+move @50,0,0 ctrl
+type 50
+type 2x
+expect groups 3

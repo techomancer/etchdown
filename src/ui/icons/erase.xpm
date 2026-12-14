@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "erase": original art, made by tools/mkicons.py */
+static const char *const erase_xpm[] = {
+"24 24 3 1",
+"  c None",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"   rkr            rrr   ",
+"   krrr          rrr    ",
+"     rrr        rrr     ",
+"      rrr      rrr      ",
+"       rrr    rrr       ",
+"        rrr  rrr        ",
+"         rrrrrr         ",
+"          rrrr          ",
+"          rrrr          ",
+"         rrrrrr         ",
+"        rrr  rrr        ",
+"       rrr    rrr       ",
+"      rrr      rrr      ",
+"     rrr        rrr     ",
+"    rrr          rrr    ",
+"   rrr            rrr   ",
+"                        ",
+"                        ",
+"                        ",
+"                        "
+};

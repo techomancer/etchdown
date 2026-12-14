@@ -1,0 +1,38 @@
+# UX_SPEC 14, walkthrough 3: array of pegs.
+view iso
+# 1. a 4 x 4 x 8 peg, triple-click it, Ctrl+G
+tool rect
+click @0,0,0
+type 4,4
+tool push
+click @2,2,0
+type 8
+expect counts 8 12 6
+extents
+tool select
+tclick @2,2,8
+expect sel 18
+group
+expect groups 1
+expect counts 0 0 0
+# 2. M, Ctrl, move 10 mm along red, type 5x Enter
+tool move
+click @4,0,0 ctrl
+move @8,0,0 ctrl
+expect tip On Red Axis
+type 10
+type 5x
+# Pass: 6 groups, spaced exactly 10 mm apart
+expect groups 6
+expect valid
+tool select
+select none
+click @54,0,8
+expect info Size: 4.0mm x 4.0mm x 8.0mm
+tool tape
+click @50,0,0
+click @54,0,0
+expect vcb 4.0mm
+click @40,0,0
+click @50,0,0
+expect vcb 10.0mm

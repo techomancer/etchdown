@@ -1,0 +1,200 @@
+/*
+ * app.h - the application object shared by the ui/ modules.
+ */
+#ifndef ED_APP_H
+#define ED_APP_H
+
+#include <X11/Intrinsic.h>
+#include <Xm/Xm.h>
+#include "ui/xmcompat.h"
+#include "doc/model.h"
+#include "geom/solid.h"
+#include "io/pcheck.h"
+#include "cmd/cmd.h"
+#include "infer/infer.h"
+#include "tool/tool.h"
+#include "ui/visual.h"
+
+struct ed_viewport;
+
+/* File words (files.c) */
+enum { ED_FS_UNTITLED, ED_FS_TITLE, ED_FS_MODIFIED, ED_FS_ASK_SAVE,
+       ED_FS_SAVE, ED_FS_DONT_SAVE, ED_FS_ASK_REPLACE, ED_FS_LONG_NAME,
+       ED_FS_CANT_OPEN, ED_FS_CANT_SAVE, ED_FS_SKIPPED, ED_FS_NOTHING,
+       ED_FS_SAVED, ED_FS_OPENED, ED_FS_EXPORTED, ED_FS_T_OPEN,
+       ED_FS_T_SAVE, ED_FS_T_STL, ED_FS_T_OBJ, ED_FS_CLOSED, ED_FS_PC_ASK,
+       ED_FS_RECOVER, ED_FS_RECOVER_YES, ED_FS_RECOVER_NO, ED_FS_RECOVERED,
+       ED_FS_AS_FAIL, ED_FS_NOTHING_SEL, ED_FS_T_3MF, ED_FS_T_IMPORT,
+       ED_FS_CANT_IMPORT, ED_FS_NO_TRIS, ED_FS_IMPORTED, ED_FS_PC_ANYWAY,
+       ED_FS_PC_KIND,                   /* one per ED_PC_*, with a %s */
+       ED_FS_COUNT = ED_FS_PC_KIND + ED_PC_KINDS };
+
+/* Solid Inspector words (inspect.c): first one per issue kind, by
+   ED_SI_*, each with a %d */
+enum { ED_SW_SOLID = ED_SI_KINDS, ED_SW_NOT, ED_SW_NOT1, ED_SW_EMPTY,
+       ED_SW_FIXED, ED_SW_REFUSED, ED_SW_CANT_HOLE, ED_SW_CANT_SHARED,
+       ED_SW_CANT_GROUP, ED_SW_CANT_TWIST, ED_SW_CANT_CROSS, ED_SW_NOFIX,
+       ED_SW_UNTAGGED,
+       ED_SW_COUNT };
+
+/* Application resources (app.c): user-visible strings and settings
+   that an app-defaults file may change. */
+typedef struct {
+    int    orbit_button;    /* EtchDown*orbitButton: 2, or 3 (UX_SPEC 3.1) */
+    String hint_zwin;
+    String path_model, path_group, path_sep;    /* the breadcrumb */
+    String w_orbit, w_pan, w_zoom, w_spin, w_view, w_frame, w_edges;
+    String hints[ED_HINT_COUNT];        /* per tool state */
+    String tips[ED_INF_COUNT];          /* inference tooltips */
+    String stips[ED_ST_COUNT];          /* shape tooltips */
+    String iw[ED_IW_COUNT];             /* Entity Info words */
+    String ask[ED_ASK_COUNT];           /* yes/no questions */
+    String vl[ED_VL_COUNT];             /* Measurements labels */
+    String undo_fmt, redo_fmt;          /* "Undo %s" */
+    String undo_none, redo_none;
+    String tip_font;
+    String units;                       /* mm cm m in ft */
+    String face_style;                  /* wireframe hiddenLine shaded */
+    int    prec;                        /* display decimals */
+    String model_ok, model_bad;         /* Debug > Validate */
+    String fs[ED_FS_COUNT];             /* files.c */
+    String sw[ED_SW_COUNT];             /* inspect.c */
+    String obj_units;                   /* OBJ export: mm cm m in ft */
+    String obj_up;                      /* y or z */
+    String stl_format;                  /* binary or ascii */
+    String density, density_name;       /* g/cm3 for a solid's mass */
+    String bed;                         /* the printer bed: "X x Y x Z" mm */
+    String printers;                    /* "Name: X x Y x Z; ..." */
+    String printer_item;                /* "%s  (%s x %s x %s)" */
+    String about_text;                  /* Help > About (mainwin.c) */
+    String about_disp;                  /* its display line */
+    String about_cmap[2];               /* own, shared colormap */
+    String about_soft;                  /* its rendering line */
+    String mat_lib;                     /* "Name RRGGBB, ..." (matwin.c) */
+    int    show_bed;                    /* View > Printer Bed at start */
+    int    show_figure;                 /* View > Banana for Scale */
+    int    autosave_min;                /* minutes; 0: no autosave */
+} ed_res;
+
+typedef struct ed_app {
+    XtAppContext ctx;
+    Display     *dpy;
+    int          scr;
+    ed_res       res;
+
+    Widget       top;       /* application shell */
+    Widget       mainw;     /* XmMainWindow */
+    Widget       da;        /* XmDrawingArea that hosts the viewport */
+    Widget       hint;      /* status bar: hint label */
+    Widget       vcb;       /* status bar: Measurements box */
+    Widget       vcb_label;
+    int          vcb_user;  /* the box holds what the user typed */
+    int          vcb_prog;  /* we are setting the box ourselves */
+
+    ed_visinfo   vis;       /* viewport visual (may differ from default) */
+    Colormap     cmap;      /* viewport colormap */
+    struct ed_viewport *vp;
+
+    ed_model     model;
+    ed_model     clip;      /* the clipboard: Cut and Copy fill it */
+    int          nclip;     /* entities in it */
+    ed_model     place;     /* Components > Place: what Paste holds */
+    int          placing;   /* the Paste tool holds place, not clip */
+    const ed_tool *tool;
+    int          show_hidden;   /* View > Hidden Geometry */
+    int          face_style;    /* View > Face Style: ED_STYLE_* */
+    int          xray, backedges;   /* ... X-ray, Back Edges */
+    ed_v3        bed;           /* the printer bed's size, mm; 0: none */
+
+    /* command-line options */
+    const char  *visual_req;
+    const char  *scene;     /* -scene name */
+    int          spin;      /* -spin */
+    double       fps_secs;  /* -fps N */
+    int          mono;      /* -mono */
+    int          verbose;
+    int          checks;    /* -validate: check the whole model each op */
+    const char  *units;     /* -units */
+    const char  *open;      /* a file named on the command line */
+
+    char         path[1024];    /* the model's file; "" untitled */
+    long         saved;         /* ed_un_state when last saved */
+    char         title[300];    /* what the title bar shows */
+
+    int          quit;
+} ed_app;
+
+/* app.c */
+int  ed_app_init(ed_app *a, int *argc, char **argv);
+void ed_app_run(ed_app *a);
+void ed_app_close(ed_app *a);
+void ed_app_hint(ed_app *a, const char *text);
+/* a label string; Latin-1 superscripts become digits when the font is
+   not ISO 8859-1 (HP VUE's hp-roman8) */
+XmString ed_ui_xmstr(Widget w, const char *s);
+void ed_app_vcb(ed_app *a, int label, const char *text);  /* tool output */
+void ed_app_quit(ed_app *a);        /* from anywhere, also timers */
+void ed_app_quit_cb(Widget w, XtPointer client, XtPointer call);
+
+/* mainwin.c */
+void ed_mainwin_create(ed_app *a);
+void ed_menus_refresh(ed_app *a);   /* checks, sensitivity, undo label */
+void ed_menu_text(const ed_cmd *c, char *buf, size_t n);   /* tooltips */
+void ed_about(ed_app *a);
+void ed_entity_info(ed_app *a);     /* Window > Entity Info: show/hide */
+int  ed_info_shown(ed_app *a);
+int  ed_app_ask(ed_app *a, int what);   /* a modal yes/no: 1 yes */
+
+/* printer.c: View > Printer's items, made into menu; the model's
+   printer (or the default, for a model without one) in use: after New
+   and Open */
+void ed_printer_menu(ed_app *a, Widget menu);
+void ed_printer_model(ed_app *a);
+
+/* matwin.c: Window > Materials: show/hide */
+void ed_materials(ed_app *a);
+int  ed_materials_shown(ed_app *a);
+
+/* tags.c: Window > Tags: show/hide */
+void ed_tags(ed_app *a);
+int  ed_tags_shown(ed_app *a);
+/* outln.c: Window > Outliner: show/hide */
+void ed_outliner(ed_app *a);
+int  ed_outliner_shown(ed_app *a);
+/* comps.c: Window > Components: show/hide */
+void ed_components(ed_app *a);
+int  ed_components_shown(ed_app *a);
+/* inspect.c: Window > Solid Inspector: show/hide */
+void ed_inspector(ed_app *a);
+int  ed_inspector_shown(ed_app *a);
+
+/* files.c: File > New, Open, Save, Save As, Export, Quit */
+void ed_file_new(ed_app *a);
+void ed_file_open(ed_app *a);
+/* the autosave (files.c): start the timer; the file goes at a normal
+   end; at the start, offer back what a crash left (1: recovered) */
+void ed_autosave_start(ed_app *a);
+void ed_autosave_end(ed_app *a);
+int  ed_file_recover(ed_app *a);
+int  ed_file_open_path(ed_app *a, const char *path);   /* 1: opened */
+int  ed_file_save(ed_app *a);           /* 1: saved */
+int  ed_file_save_as(ed_app *a);
+void ed_file_export(ed_app *a, int fmt);    /* 0 STL, 1 OBJ, 2 3MF */
+void ed_file_import(ed_app *a);             /* STL */
+int  ed_file_keep(ed_app *a);           /* before the model goes: 1 go on
+                                           (saved, or the user lets the
+                                           changes go) */
+void ed_file_untitled(ed_app *a);       /* a new model: no file */
+int  ed_file_modified(ed_app *a);
+void ed_file_title(ed_app *a);          /* the title bar, if it changed */
+
+/* cmdtab.c: the command table and the menu layout */
+void ed_cmds_init(ed_app *a);
+extern const char *const ed_menu_layout[];
+extern const char *const ed_ctx_layout[];
+
+/* mainwin.c: the context menu at the pointer of a button press */
+void ed_ctx_menu(ed_app *a, XEvent *ev);
+int  ed_ctx_menu_close(ed_app *a);     /* 1: it was up */
+
+#endif

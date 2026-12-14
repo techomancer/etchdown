@@ -1,0 +1,54 @@
+# The printer bed: Drop to Bed and Center on Bed (ARCHITECTURE 10).
+bed 220x220x250
+view iso
+# a 40 x 20 x 10 box, lifted 30 up the blue axis
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+expect counts 8 12 6
+extents
+select all
+tool move
+click @0,0,0
+move @0,0,20
+expect tip On Blue Axis
+type 30
+expect box 0,0,30 40,20,40
+# Drop to Bed, nothing selected: it all moves down
+tool select
+select none
+drop
+expect refused 0
+expect box 0,0,0 40,20,10
+expect valid
+# there already: nothing changes
+drop
+expect box 0,0,0 40,20,10
+# Center on Bed: its middle over the bed's, (110, 110)
+center
+expect box 90,100,0 130,120,10
+expect vertex 90,100,0
+undo
+expect box 0,0,0 40,20,10
+undo
+expect box 0,0,30 40,20,40
+# a group: centered and dropped as one
+select all
+group
+expect groups 1
+center
+expect box 90,100,30 130,120,40
+# inside it, with nothing selected, its own geometry drops
+enter
+select none
+drop
+expect box 90,100,0 130,120,10
+leave
+expect valid
+# a shot with the bed
+style shaded
+shot bed.ppm
+remove bed.ppm

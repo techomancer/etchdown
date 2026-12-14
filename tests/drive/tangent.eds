@@ -1,0 +1,40 @@
+# Tangent to Edge: an arc that starts at the end of an edge snaps its
+# bulge so it goes on from that edge without a kink.  From the end of
+# an arc it uses the arc's true tangent, not its last segment's.
+size 800 600
+view top
+ortho 1
+zoom 0.4
+tool line
+click @0,0,0
+type <20,0,0>
+esc
+tool arc
+click @20,0,0
+move @20,6,0
+expect tip On Green Axis
+type 10
+move @25.1,5,0
+expect tip Tangent to Edge
+click @25.1,5,0
+expect vertex 25,5,0
+expect vertex 20,10,0
+# from the arc's end at (20,10,0), going on along -red: a half circle
+# to (20,20,0) bulging to -red (the last segment's direction would put
+# the bulge 0.7 mm further out)
+click @20,10,0
+move @20,16,0
+type 10
+move @15.1,15,0
+expect tip Tangent to Edge
+click @15.1,15,0
+expect vertex 15,15,0
+expect vertex 20,20,0
+# the other side is not tangent
+click @20,20,0
+move @20,26,0
+type 10
+move @15,25,0
+expect tip Half Circle
+esc
+expect valid

@@ -1,0 +1,1458 @@
+/*
+ * viewport.c - the 3D view: the model, mouse and menu navigation
+ * (UX_SPEC 3), the active tool, and the redraw policy (ARCHITECTURE 7.4).
+ *
+ * The viewport is a plain child window of the XmDrawingArea, created with
+ * the visual and colormap chosen in visual.c (image planes on HP boards
+ * whose default visual is an overlay).  app.c routes its events here.
+ *
+ * Buttons: the orbit button (middle) always navigates, as does Alt+left;
+ * the left button goes to the active tool (or navigates, for the Orbit,
+ * Pan and Zoom tools).  The tool also sees every pointer motion, for
+ * inference.
+ *
+ * Redraw policy:
+ * - While the camera moves (drag, wheel, animation) frames use the
+ *   navigation LOD level whose last frame took under LOD_BUDGET ms.
+ * - When it stops, a full-quality frame is drawn from an Xt work proc,
+ *   i.e. only when no events wait.  It is interruptible: new input
+ *   abandons it, and it runs again at the next idle moment.
+ * - Tool feedback (glyphs, rubber bands, tooltips) is overlays: the
+ *   pointer moves without a model redraw.  A model or selection change
+ *   redraws the model layer.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <X11/cursorfont.h>
+#include <Xm/Xm.h>
+#include "port/ed_port.h"
+#include "view/camera.h"
+#include "view/nav.h"
+#include "view/pick.h"
+#include "render/backend.h"
+#include "render/scene.h"
+#include "render/msnap.h"
+#include "render/testscn.h"
+#include "render/xcolor.h"
+#include "render/r_xwire.h"
+#include "ui/app.h"
+#include "ui/viewport.h"
+
+#define ORBIT_RATE 0.008        /* radians per pixel dragged */
+#define ZOOM_RATE  0.01         /* Ctrl+drag: e-fold per 100 pixels */
+#define WHEEL_STEP 0.8          /* one wheel click */
+#define KEY_STEP   0.7          /* PageUp / PageDown */
+#define SPIN_RATE  0.5          /* radians per second */
+#define TICK_MS    10
+#define ANIM_MS    400.0        /* menu camera moves (UX_SPEC 3.2) */
+#define ANIM_SLOW  100.0        /* frames slower than this: jump instead */
+#define LOD_BUDGET 80.0         /* ms per navigation frame */
+#define APERTURE   5.0          /* pick radius, pixels */
+#define HIST_MAX   16
+#define HIST_GAP   1000.0       /* wheel clicks closer than this: one step */
+#define EMPTY_DIST 400.0        /* camera distance for an empty model */
+#define NCUR       8            /* tool cursors */
+#define MARKS      64           /* guide point markers drawn */
+
+enum { NAV_NONE, NAV_ORBIT, NAV_PAN, NAV_ZOOM, NAV_ZWIN };
+
+struct ed_viewport {
+    ed_app       *app;
+    Window        win;
+    int           w, h;
+    ed_xpal       pal;
+    ed_backend   *be;
+    ed_camera     cam;
+
+    ed_msnap      ms;           /* the model, drawable */
+    int           dirty;        /* ms must be rebuilt */
+    ed_scene      scn;
+    ed_style      style;
+    int           scene;        /* index in ed_ts_names, -1 none */
+
+    int           nav;          /* NAV_* */
+    int           nav_btn;
+    int           nav_shift;    /* Shift switches orbit and pan mid-drag:
+                                   a drag that began as an orbit */
+    int           lx, ly, px, py;
+    ed_v3         pivot;        /* Ctrl+drag zoom center */
+    ed_camera     pend;         /* camera at the press, for history */
+    int           pend_ok;
+    Time          ob_time;      /* last orbit-button press: double-click */
+    int           ob_x, ob_y;
+    int           zwin;         /* Zoom Window armed */
+    ed_oitem      ov[ED_TOOL_OV + MARKS + 1];
+    ed_oitem      zrect;        /* the zoom-window rectangle */
+    int           nov;
+
+    ed_tctx       tc;           /* the active tool's context */
+    ed_camera     lcam;         /* the camera in the editing context */
+    ed_icache     ic;
+    int           tool_down;    /* the left button went to the tool */
+    Time          lt;           /* left clicks, for double and triple */
+    int           lcx, lcy, clicks;
+    Cursor        cur[NCUR];
+    XtIntervalId  rest;         /* the pointer rests: inference memory */
+    int           ctx_down;     /* right button down: the menu on release */
+    ed_h          hface;        /* the tool's face highlight drawn */
+
+    int           lod_on;
+    double        ms_t[ED_LOD_MAX + 1];  /* last frame time per level */
+    int           lod_now;
+    int           need_full;
+    XtWorkProcId  work;
+
+    ed_camera     hist[HIST_MAX];
+    int           nhist;
+    double        hist_t;
+
+    int           anim;
+    ed_camera     anim_a, anim_b;
+    double        anim_t0;
+
+    int           spinning;
+    XtIntervalId  timer;
+    double        last_t;
+
+    int           show_fps;
+    int           frames;       /* frame-rate meter */
+    double        fps_t0;       /* 0 = restart on the next frame */
+    double        last_ms;      /* draw time of the last frame */
+    double        sum_ms;       /* draw time of the frames counted */
+    double        test_t0, test_end;    /* -fps N */
+    int           test_frames;
+    double        test_ms;      /* ... their draw time */
+};
+
+static void da_size(ed_viewport *vp, int *w, int *h)
+{
+    Dimension dw = 0, dh = 0;
+    Arg args[2];
+
+    XtSetArg(args[0], XmNwidth, &dw);
+    XtSetArg(args[1], XmNheight, &dh);
+    XtGetValues(vp->app->da, args, 2);
+    *w = dw > 0 ? (int)dw : 1;
+    *h = dh > 0 ? (int)dh : 1;
+}
+
+/* ---- status bar ---------------------------------------------------- */
+
+static void hint_idle(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+
+    if (vp->zwin)
+        ed_app_hint(a, a->res.hint_zwin);
+    else if (vp->tc.refused)
+        ed_app_hint(a, a->res.hints[ED_HINT_REFUSED]);
+    else
+        ed_app_hint(a, a->res.hints[vp->tc.hint]);
+}
+
+static const char *nav_word(ed_viewport *vp)
+{
+    ed_res *r = &vp->app->res;
+
+    switch (vp->nav) {
+    case NAV_PAN:
+        return r->w_pan;
+    case NAV_ZOOM:
+        return r->w_zoom;
+    case NAV_ORBIT:
+        return r->w_orbit;
+    }
+    return vp->spinning ? r->w_spin : r->w_view;
+}
+
+/* Count frames; show the rate about once a second while spinning, or
+   while navigating with Debug > Show Frame Rate on. */
+static void count_frame(ed_viewport *vp)
+{
+    char buf[128];
+    double now = ed_time_ms(), dt;
+
+    if (vp->test_end > 0.0 && now >= vp->test_t0) {
+        vp->test_frames++;
+        vp->test_ms += vp->last_ms;
+    }
+    if (!vp->spinning && !vp->show_fps)
+        return;
+    if (vp->fps_t0 <= 0.0) {
+        vp->fps_t0 = now;
+        vp->frames = 0;
+        vp->sum_ms = 0.0;
+        return;
+    }
+    vp->frames++;
+    vp->sum_ms += vp->last_ms;
+    dt = now - vp->fps_t0;
+    if (dt < 1000.0)
+        return;
+    /* frames per second of wall time (what the user sees), and the
+       draw time per frame (what the machine could do) */
+    ed_snprintf(buf, sizeof buf, "%s   %.1f fps, %.0f ms %s, %d %s%s",
+                nav_word(vp), vp->frames * 1000.0 / dt,
+                vp->sum_ms / vp->frames, vp->app->res.w_frame,
+                vp->scn.edges, vp->app->res.w_edges,
+                vp->lod_now > 0 ? " (LOD)" : "");
+    ed_app_hint(vp->app, buf);
+    vp->fps_t0 = now;
+    vp->frames = 0;
+    vp->sum_ms = 0.0;
+}
+
+/* ---- drawing ------------------------------------------------------- */
+
+/* Peek at the queue without taking anything out of it.  char *, not
+   XPointer (the same type): X11R4 (IRIX 4) has no XPointer. */
+static Bool peek(Display *d, XEvent *ev, char *arg)
+{
+    ED_UNUSED(d);
+    switch (ev->type) {
+    case ButtonPress:
+    case ButtonRelease:
+    case MotionNotify:
+    case KeyPress:
+        *(int *)arg = 1;
+    }
+    return False;
+}
+
+static int poll_input(void *arg)
+{
+    ed_viewport *vp = (ed_viewport *)arg;
+    XEvent ev;
+    int seen = 0;
+
+    if (XEventsQueued(vp->app->dpy, QueuedAfterFlush) == 0)
+        return 0;
+    XCheckIfEvent(vp->app->dpy, &ev, peek, (char *)&seen);
+    return seen;
+}
+
+/* The overlay list: the guide points, the tool's feedback (not while
+   the camera moves), then the zoom-window rectangle. */
+static int overlays(ed_viewport *vp)
+{
+    int n, i;
+
+    n = ed_ms_marks(&vp->ms, &vp->cam, vp->ov, MARKS);
+    if (vp->nav == NAV_NONE && !vp->anim && !vp->spinning)
+        for (i = 0; i < vp->tc.nov; i++)
+            vp->ov[n++] = vp->tc.ov[i];
+    if (vp->nov)
+        vp->ov[n++] = vp->zrect;
+    return n;
+}
+
+static void snapshot(ed_viewport *vp)
+{
+    vp->hface = vp->tc.hface;
+    ed_ms_build(&vp->ms, &vp->app->model, vp->app->show_hidden, vp->hface);
+    ed_ms_attach(&vp->ms, &vp->scn, vp->app->show_hidden);
+    vp->dirty = 0;
+}
+
+/* Draw one frame.  Returns 0 if it was interrupted. */
+static int render(ed_viewport *vp, int lod, int interruptible)
+{
+    ed_backend *be = vp->be;
+    ed_bg bg;
+    double t0 = ed_time_ms(), dt;
+    int i;
+
+    if (vp->dirty)
+        snapshot(vp);
+    ed_cam_update(&vp->cam, vp->w, vp->h);
+    ed_ms_profile(&vp->ms, &vp->cam);
+    /* navigation LOD: boxes for complex parts in Wireframe; with faces
+       drawn, half resolution (the edges stay whole) */
+    ed_scn_build(&vp->scn, &vp->cam, &vp->style,
+                 vp->app->face_style == ED_STYLE_WIRE ? lod : 0, &bg);
+    be->interruptible = interruptible;
+    be->style = vp->app->face_style;
+    be->xray = vp->app->xray;
+    be->backedges = vp->app->backedges;
+    be->lod = lod;
+    be->begin(be, &vp->cam, &bg);
+    ed_scn_faces(&vp->scn, be, &vp->ms.allf);
+    be->polys(be, &vp->ms.faces);
+    for (i = 0; i < vp->scn.nb; i++)
+        if (!be->lines(be, &vp->scn.b[i])) {
+            vp->need_full = 1;
+            return 0;
+        }
+    be->compose(be, vp->ov, overlays(vp));
+    be->present(be);
+    dt = ed_time_ms() - t0;
+    vp->last_ms = dt;
+    vp->ms_t[lod] = vp->ms_t[lod] > 0.0 ? 0.5 * (vp->ms_t[lod] + dt) : dt;
+    vp->lod_now = lod;
+    vp->need_full = lod > 0;
+    return 1;
+}
+
+/* Overlays moved: no model redraw. */
+static void overlay_only(ed_viewport *vp)
+{
+    vp->be->compose(vp->be, vp->ov, overlays(vp));
+    vp->be->present(vp->be);
+}
+
+static int nav_lod(ed_viewport *vp)
+{
+    int l;
+
+    if (!vp->lod_on)
+        return 0;
+    for (l = 0; l < ED_LOD_MAX; l++)
+        if (vp->ms_t[l] <= LOD_BUDGET)
+            return l;
+    return ED_LOD_MAX;
+}
+
+static Boolean idle_full(XtPointer client)
+{
+    ed_viewport *vp = (ed_viewport *)client;
+
+    if (vp->nav != NAV_NONE || vp->anim || vp->spinning || !vp->need_full) {
+        vp->work = 0;           /* whoever stops will ask again */
+        return True;
+    }
+    if (!render(vp, 0, 1))
+        return False;           /* interrupted: again when idle */
+    vp->work = 0;
+    return True;
+}
+
+static void request_full(ed_viewport *vp)
+{
+    if (vp->need_full && vp->work == 0)
+        vp->work = XtAppAddWorkProc(vp->app->ctx, idle_full, (XtPointer)vp);
+}
+
+/* The camera moved: a quick frame now, full quality when idle. */
+static void moved(ed_viewport *vp)
+{
+    render(vp, nav_lod(vp), 0);
+    count_frame(vp);
+    request_full(vp);
+}
+
+/* ---- the tool ------------------------------------------------------ */
+
+static void tool_ctx(ed_viewport *vp)
+{
+    ed_tl_setup(&vp->tc, &vp->cam, &vp->lcam, vp->w, vp->h);
+    vp->tc.hidden = vp->app->show_hidden;
+    vp->tc.clip = vp->app->placing ? &vp->app->place : &vp->app->clip;
+}
+
+/* the tool asked for another tool (Paste: Select after the click) */
+static void next_tool(ed_viewport *vp)
+{
+    const ed_tool *t = vp->tc.next;
+
+    if (t != NULL) {
+        vp->tc.next = NULL;
+        ed_vp_tool(vp, t);
+    }
+}
+
+/* After the tool ran: deliver model changes, redraw what changed and
+   show the tool's hint and Measurements text. */
+static void sync(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+
+    ed_md_notify(&a->model);
+    if (vp->tc.hface != vp->hface)
+        vp->dirty = 1;
+    if (vp->dirty)
+        render(vp, 0, 0);
+    else
+        overlay_only(vp);
+    if (vp->nav == NAV_NONE && !vp->spinning)
+        hint_idle(vp);
+    ed_app_vcb(a, vp->tc.label, vp->tc.vcb);
+}
+
+static void model_cb(void *ctx, int what)
+{
+    ed_viewport *vp = (ed_viewport *)ctx;
+
+    if (what & (ED_MD_GEOM | ED_MD_SEL | ED_MD_CTX))
+        vp->dirty = 1;
+    if (what & (ED_MD_UNDO | ED_MD_SEL))
+        ed_menus_refresh(vp->app);
+}
+
+/* The pointer rested on a point or edge: remember it (UX_SPEC 6.5). */
+static void rest_cb(XtPointer client, XtIntervalId *id)
+{
+    ed_viewport *vp = (ed_viewport *)client;
+
+    ED_UNUSED(id);
+    vp->rest = 0;
+    ed_inf_remember(&vp->ic);
+}
+
+static void tool_event(ed_viewport *vp, int type, int x, int y,
+                       unsigned int state, int clicks)
+{
+    ed_tev e;
+
+    if (vp->app->tool == NULL)
+        return;
+    e.type = type;
+    e.x = x;
+    e.y = y;
+    e.mods = ((state & ShiftMask) ? ED_TM_SHIFT : 0) |
+             ((state & ControlMask) ? ED_TM_CTRL : 0) |
+             ((state & Mod1Mask) ? ED_TM_ALT : 0);
+    e.clicks = clicks;
+    if (type == ED_TE_PRESS)
+        vp->tc.refused = 0;
+    tool_ctx(vp);
+    vp->app->tool->event(&vp->tc, &e);
+    sync(vp);
+    next_tool(vp);
+    if (vp->rest != 0)
+        XtRemoveTimeOut(vp->rest);
+    vp->rest = type == ED_TE_MOTION ?
+               XtAppAddTimeOut(vp->app->ctx, ED_INF_REST, rest_cb,
+                               (XtPointer)vp) : 0;
+}
+
+/* the camera stopped: the tool's feedback follows it */
+static void tool_refresh(ed_viewport *vp)
+{
+    if (vp->app->tool == NULL)
+        return;
+    tool_ctx(vp);
+    vp->app->tool->refresh(&vp->tc);
+}
+
+void ed_vp_tool(ed_viewport *vp, const ed_tool *t)
+{
+    ed_app *a = vp->app;
+    int k = 0;
+
+    if (t != &ed_tool_paste)
+        a->placing = 0;
+    tool_ctx(vp);
+    if (a->tool != NULL)
+        a->tool->cancel(&vp->tc);
+    a->tool = t;
+    vp->tc.refused = 0;
+    vp->tc.next = NULL;
+    t->activate(&vp->tc);
+    if (t == &ed_tool_line || t == &ed_tool_rect || t == &ed_tool_circle ||
+        t == &ed_tool_polygon || t == &ed_tool_arc)
+        k = 1;
+    else if (t == &ed_tool_pushpull)
+        k = 6;
+    else if (t == &ed_tool_move || t == &ed_tool_paste)
+        k = 4;
+    else if (t == &ed_tool_rotate)
+        k = 3;
+    else if (t == &ed_tool_tape || t == &ed_tool_protractor)
+        k = 7;
+    else if (t == &ed_tool_offset)
+        k = 6;
+    else if (t == &ed_tool_scale)
+        k = 5;
+    else if (t == &ed_tool_eraser)
+        k = 2;
+    else if (t == &ed_tool_orbit)
+        k = 3;
+    else if (t == &ed_tool_pan)
+        k = 4;
+    else if (t == &ed_tool_zoom)
+        k = 5;
+    XDefineCursor(a->dpy, vp->win, vp->cur[k]);
+    sync(vp);
+    ed_menus_refresh(a);
+    next_tool(vp);
+}
+
+int ed_vp_vcb(ed_viewport *vp, const char *text)
+{
+    ed_vcb v;
+    int used;
+
+    if (vp->app->tool == NULL ||
+        !ed_vcb_parse(text, vp->app->model.units, &v)) {
+        ed_app_hint(vp->app, vp->app->res.hints[ED_HINT_BADVALUE]);
+        return 0;
+    }
+    tool_ctx(vp);
+    vp->tc.refused = 0;
+    used = vp->app->tool->vcb(&vp->tc, &v);
+    sync(vp);
+    if (!used)
+        ed_app_hint(vp->app, vp->app->res.hints[ED_HINT_BADVALUE]);
+    return used;
+}
+
+void ed_vp_key(ed_viewport *vp, int key)
+{
+    if (vp->app->tool == NULL)
+        return;
+    tool_ctx(vp);
+    vp->app->tool->key(&vp->tc, key);
+    sync(vp);
+}
+
+void ed_vp_changed(ed_viewport *vp)
+{
+    sync(vp);
+}
+
+void ed_vp_undo(ed_viewport *vp, int redo)
+{
+    ed_app *a = vp->app;
+
+    tool_ctx(vp);
+    if (a->tool != NULL)
+        a->tool->cancel(&vp->tc);
+    if (redo)
+        ed_md_redo(&a->model);
+    else
+        ed_md_undo(&a->model);
+    sync(vp);
+}
+
+/* ---- timer: spin, animation, -fps test ----------------------------- */
+
+static void tick(XtPointer client, XtIntervalId *id);
+
+static void arm(ed_viewport *vp)
+{
+    if (vp->timer == 0 && (vp->spinning || vp->anim))
+        vp->timer = XtAppAddTimeOut(vp->app->ctx, TICK_MS, tick,
+                                    (XtPointer)vp);
+}
+
+static void fps_report(ed_viewport *vp, double now)
+{
+    double secs = (now - vp->test_t0) / 1000.0;
+
+    /* the spin waits a clock tick between frames: the draw time tells
+       what a frame costs */
+    printf("etchdown: -fps %s: %d edges, %dx%d, %d frames in %.1f s = "
+           "%.1f fps, %.1f ms a frame to draw\n",
+           vp->scene >= 0 ? ed_ts_names[vp->scene] : "model",
+           vp->scn.edges, vp->w, vp->h, vp->test_frames, secs,
+           secs > 0.0 ? vp->test_frames / secs : 0.0,
+           vp->test_frames > 0 ? vp->test_ms / vp->test_frames : 0.0);
+    fflush(stdout);
+    vp->test_end = 0.0;
+    ed_app_quit(vp->app);
+}
+
+static void tick(XtPointer client, XtIntervalId *id)
+{
+    ed_viewport *vp = (ed_viewport *)client;
+    double now = ed_time_ms(), t, dt;
+
+    ED_UNUSED(id);
+    vp->timer = 0;
+    if (vp->anim) {
+        t = (now - vp->anim_t0) / ANIM_MS;
+        if (t >= 1.0) {
+            vp->anim = 0;
+            vp->cam = vp->anim_b;
+        } else {
+            t = t * t * (3.0 - 2.0 * t);        /* ease in and out */
+            ed_nav_lerp(&vp->cam, &vp->anim_a, &vp->anim_b, t);
+        }
+        if (!vp->anim)
+            tool_refresh(vp);
+        render(vp, nav_lod(vp), 0);
+        if (vp->ms_t[vp->lod_now] > ANIM_SLOW)
+            vp->anim_t0 = now - ANIM_MS;        /* too slow: jump */
+        if (!vp->anim)
+            request_full(vp);
+    } else if (vp->spinning) {
+        dt = now - vp->last_t;
+        if (dt < 0.0 || dt > 250.0)
+            dt = 250.0;
+        ed_cam_orbit(&vp->cam, SPIN_RATE * dt / 1000.0, 0.0);
+        render(vp, 0, 0);
+        count_frame(vp);
+    }
+    vp->last_t = now;
+    if (vp->test_end > 0.0 && now >= vp->test_end)
+        fps_report(vp, now);
+    arm(vp);
+}
+
+static void set_spin(ed_viewport *vp, int on)
+{
+    on = on ? 1 : 0;
+    if (on == vp->spinning)
+        return;
+    vp->spinning = on;
+    vp->fps_t0 = 0.0;
+    vp->last_t = ed_time_ms();
+    if (on) {
+        arm(vp);
+    } else {
+        tool_refresh(vp);
+        hint_idle(vp);
+        request_full(vp);
+    }
+}
+
+/* ---- camera history and menu moves --------------------------------- */
+
+static void push_hist(ed_viewport *vp, const ed_camera *c)
+{
+    int i;
+
+    if (vp->nhist == HIST_MAX) {
+        for (i = 1; i < HIST_MAX; i++)
+            vp->hist[i - 1] = vp->hist[i];
+        vp->nhist--;
+    }
+    vp->hist[vp->nhist++] = *c;
+    vp->hist_t = ed_time_ms();
+}
+
+/* Go to dst: animated when frames are fast enough, else a jump. */
+static void go_to(ed_viewport *vp, const ed_camera *dst, int remember)
+{
+    if (remember)
+        push_hist(vp, &vp->cam);
+    set_spin(vp, 0);
+    vp->anim_a = vp->cam;
+    vp->anim_b = *dst;
+    if (vp->ms_t[nav_lod(vp)] > ANIM_SLOW || dst->ortho != vp->cam.ortho) {
+        vp->anim = 0;
+        vp->cam = *dst;
+        tool_refresh(vp);
+        moved(vp);
+        return;
+    }
+    vp->anim = 1;
+    vp->anim_t0 = ed_time_ms();
+    arm(vp);
+}
+
+static void fit(ed_viewport *vp, ed_camera *c)
+{
+    ed_v3 p[7];
+    int n = 0;
+
+    if (vp->dirty)
+        snapshot(vp);
+    ed_cam_update(c, vp->w, vp->h);
+    if (vp->ms.mesh.nv > 0) {
+        ed_nav_fit_pts(c, vp->ms.mesh.v, vp->ms.mesh.nv);
+        return;
+    }
+    /* an empty model: the bed's floor and the banana, as shown */
+    if (vp->style.bed) {
+        p[n++] = ed_v3_make(0.0, 0.0, 0.0);
+        p[n++] = ed_v3_make(vp->app->bed.x, 0.0, 0.0);
+        p[n++] = ed_v3_make(vp->app->bed.x, vp->app->bed.y, 0.0);
+        p[n++] = ed_v3_make(0.0, vp->app->bed.y, 0.0);
+    }
+    if (vp->style.figure) {
+        p[n++] = ed_v3_make(ED_FIG_X - 60.0, ED_FIG_Y, 0.0);
+        p[n++] = ed_v3_make(ED_FIG_X + 60.0, ED_FIG_Y, 0.0);
+        p[n++] = ed_v3_make(ED_FIG_X, ED_FIG_Y, 190.0);
+    }
+    if (n > 0)
+        ed_nav_fit_pts(c, p, n);
+}
+
+void ed_vp_zoom_to(ed_viewport *vp, const ed_v3 *p, int n)
+{
+    ed_camera c = vp->anim ? vp->anim_b : vp->cam;
+    ed_box b, all;
+    ed_v3 q[8], m;
+    double r, rmin;
+    int i;
+
+    if (vp->nav != NAV_NONE || n <= 0)
+        return;
+    if (vp->dirty)
+        snapshot(vp);
+    ed_cam_update(&c, vp->w, vp->h);
+    /* a tiny issue still shows some of what is around it */
+    ed_box_clear(&b);
+    for (i = 0; i < n; i++)
+        ed_box_add(&b, p[i]);
+    ed_box_clear(&all);
+    for (i = 0; i < vp->ms.mesh.nv; i++)
+        ed_box_add(&all, vp->ms.mesh.v[i]);
+    r = ed_box_radius(&b);
+    rmin = all.empty ? 0.0 : ed_box_radius(&all) / 8.0;
+    if (r >= rmin) {
+        ed_nav_fit_pts(&c, p, n);
+    } else {
+        m = ed_box_center(&b);
+        for (i = 0; i < 8; i++)
+            q[i] = ed_v3_add(m, ed_v3_make(i & 1 ? rmin : -rmin,
+                                           i & 2 ? rmin : -rmin,
+                                           i & 4 ? rmin : -rmin));
+        ed_nav_fit_pts(&c, q, 8);
+    }
+    go_to(vp, &c, 1);
+}
+
+static ed_v3 pick(ed_viewport *vp, int x, int y)
+{
+    ed_v3 p;
+
+    if (vp->dirty)
+        snapshot(vp);
+    ed_cam_update(&vp->cam, vp->w, vp->h);
+    ed_nav_pick(&vp->cam, vp->ms.mesh.v, vp->ms.mesh.e, vp->ms.mesh.ne,
+                (double)x, (double)y, APERTURE, &p);
+    return p;
+}
+
+/* Zoom a step about pixel (x, y), as one wheel click or PageUp. */
+static void zoom_step(ed_viewport *vp, int x, int y, double f)
+{
+    if (ed_time_ms() - vp->hist_t > HIST_GAP)
+        push_hist(vp, &vp->cam);
+    else
+        vp->hist_t = ed_time_ms();
+    vp->anim = 0;
+    ed_nav_zoom_about(&vp->cam, pick(vp, x, y), f);
+    tool_refresh(vp);
+    moved(vp);
+}
+
+static void reset_camera(ed_viewport *vp)
+{
+    int i;
+
+    ed_cam_init(&vp->cam);
+    vp->cam.dist = EMPTY_DIST;
+    fit(vp, &vp->cam);
+    vp->nhist = 0;
+    for (i = 0; i <= ED_LOD_MAX; i++)
+        vp->ms_t[i] = 0.0;      /* new model: timings unknown */
+}
+
+static void load_scene(ed_viewport *vp, int idx)
+{
+    ed_app *a = vp->app;
+
+    tool_ctx(vp);
+    if (a->tool != NULL)
+        a->tool->cancel(&vp->tc);
+    ed_md_new(&a->model);
+    vp->scene = idx;
+    if (idx >= 0)
+        ed_ts_build(&a->model.s, ed_ts_names[idx]);
+    ed_md_changed(&a->model, ED_MD_GEOM);
+    ed_md_notify(&a->model);
+    snapshot(vp);
+    if (a->verbose)
+        fprintf(stderr, "etchdown: scene %s: %d vertices, %d edges, %d "
+                "faces, %d parts\n", idx >= 0 ? ed_ts_names[idx] : "empty",
+                ed_g_count(&a->model.s, ED_GV),
+                ed_g_count(&a->model.s, ED_GE),
+                ed_g_count(&a->model.s, ED_GF), vp->ms.mesh.np);
+    vp->anim = 0;
+    reset_camera(vp);
+}
+
+void ed_vp_new(ed_viewport *vp)
+{
+    load_scene(vp, -1);
+    tool_refresh(vp);
+    render(vp, 0, 0);
+    sync(vp);
+}
+
+static void zwin_cancel(ed_viewport *vp);
+
+void ed_vp_stop(ed_viewport *vp)
+{
+    if (vp->zwin || vp->nav == NAV_ZWIN)
+        zwin_cancel(vp);
+    tool_ctx(vp);
+    if (vp->app->tool != NULL)
+        vp->app->tool->cancel(&vp->tc);
+    vp->anim = 0;
+    set_spin(vp, 0);
+}
+
+void ed_vp_bedsize(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+
+    ed_scn_set_bed(&vp->scn, a->bed.x, a->bed.y, a->bed.z);
+    vp->dirty = 1;
+    moved(vp);
+}
+
+void ed_vp_opened(ed_viewport *vp, const ed_camera *cam)
+{
+    ed_app *a = vp->app;
+
+    vp->scene = -1;
+    ed_md_changed(&a->model, ED_MD_GEOM);
+    ed_md_notify(&a->model);
+    snapshot(vp);
+    vp->anim = 0;
+    reset_camera(vp);           /* zoom extents */
+    if (cam != NULL) {
+        vp->cam.target = cam->target;
+        vp->cam.yaw = cam->yaw;
+        vp->cam.pitch = cam->pitch;
+        vp->cam.dist = cam->dist;
+        vp->cam.fov = cam->fov;
+        vp->cam.ortho = cam->ortho;
+        ed_cam_update(&vp->cam, vp->w, vp->h);
+    }
+    tool_refresh(vp);
+    render(vp, 0, 0);
+    sync(vp);
+}
+
+const ed_camera *ed_vp_camera(ed_viewport *vp)
+{
+    return vp->anim ? &vp->anim_b : &vp->cam;
+}
+
+static void zwin_cancel(ed_viewport *vp)
+{
+    int had = vp->nov;
+
+    if (vp->nav == NAV_ZWIN)
+        vp->nav = NAV_NONE;
+    vp->zwin = 0;
+    vp->nov = 0;
+    if (had)
+        overlay_only(vp);
+    hint_idle(vp);
+}
+
+void ed_vp_command(ed_viewport *vp, int cmd, int arg)
+{
+    ed_camera c = vp->anim ? vp->anim_b : vp->cam;
+    int i;
+
+    if (vp->nav != NAV_NONE)
+        return;                 /* not in the middle of a drag */
+    ed_cam_update(&c, vp->w, vp->h);
+    switch (cmd) {
+    case ED_VC_VIEW:
+        ed_nav_std(&c, arg);
+        go_to(vp, &c, 1);
+        break;
+    case ED_VC_PREVIOUS:
+        if (vp->nhist > 0) {
+            c = vp->hist[--vp->nhist];
+            go_to(vp, &c, 0);
+        }
+        break;
+    case ED_VC_EXTENTS:
+        fit(vp, &c);
+        go_to(vp, &c, 1);
+        break;
+    case ED_VC_ZWINDOW:
+        vp->zwin = 1;
+        hint_idle(vp);
+        break;
+    case ED_VC_ZIN:
+    case ED_VC_ZOUT:
+        zoom_step(vp, vp->w / 2, vp->h / 2,
+                  cmd == ED_VC_ZIN ? KEY_STEP : 1.0 / KEY_STEP);
+        break;
+    case ED_VC_ORTHO:
+        if ((arg != 0) != (c.ortho != 0)) {
+            c.ortho = arg != 0;
+            go_to(vp, &c, 1);
+        }
+        break;
+    case ED_VC_AXES:
+        vp->style.axes = arg;
+        moved(vp);
+        break;
+    case ED_VC_GROUND:
+        vp->style.ground = arg;
+        moved(vp);
+        break;
+    case ED_VC_BED:
+        vp->style.bed = arg;
+        moved(vp);
+        break;
+    case ED_VC_FIGURE:
+        vp->style.figure = arg;
+        moved(vp);
+        break;
+    case ED_VC_HIDDEN:
+        vp->app->show_hidden = arg;
+        vp->dirty = 1;
+        tool_refresh(vp);
+        render(vp, 0, 0);
+        break;
+    case ED_VC_XRAY:
+    case ED_VC_BACKEDGES:
+        if (cmd == ED_VC_XRAY)
+            vp->app->xray = arg;
+        else
+            vp->app->backedges = arg;
+        render(vp, 0, 0);
+        break;
+    case ED_VC_STYLE:
+        if (arg >= 0 && arg < ED_NSTYLE)
+            vp->app->face_style = arg;
+        for (i = 0; i <= ED_LOD_MAX; i++)
+            vp->ms_t[i] = 0.0;      /* frame times change: measure again */
+        render(vp, 0, 0);
+        break;
+    case ED_VC_SCENE:
+        load_scene(vp, arg);
+        tool_refresh(vp);
+        moved(vp);
+        sync(vp);
+        break;
+    case ED_VC_SPIN:
+        set_spin(vp, arg);
+        break;
+    case ED_VC_FPS:
+        vp->show_fps = arg;
+        vp->fps_t0 = 0.0;
+        if (!arg)
+            hint_idle(vp);
+        break;
+    case ED_VC_LOD:
+        vp->lod_on = arg;
+        break;
+    }
+}
+
+int ed_vp_state(ed_viewport *vp, int what)
+{
+    switch (what) {
+    case ED_VS_ORTHO:
+        return (vp->anim ? vp->anim_b : vp->cam).ortho;
+    case ED_VS_AXES:
+        return vp->style.axes;
+    case ED_VS_GROUND:
+        return vp->style.ground;
+    case ED_VS_BED:
+        return vp->style.bed;
+    case ED_VS_FIGURE:
+        return vp->style.figure;
+    case ED_VS_SPIN:
+        return vp->spinning;
+    case ED_VS_FPS:
+        return vp->show_fps;
+    case ED_VS_LOD:
+        return vp->lod_on;
+    }
+    return 0;
+}
+
+/* stop what the tool is doing (before a menu command acts) */
+void ed_vp_cancel(ed_viewport *vp)
+{
+    if (vp->zwin || vp->nav == NAV_ZWIN) {
+        zwin_cancel(vp);
+        return;
+    }
+    if (vp->app->tool != NULL) {
+        tool_ctx(vp);
+        vp->app->tool->cancel(&vp->tc);
+        sync(vp);
+    }
+}
+
+void ed_vp_escape(ed_viewport *vp)
+{
+    int zw = vp->zwin || vp->nav == NAV_ZWIN;
+
+    ed_vp_cancel(vp);
+    if (zw)
+        return;
+    if (vp->app->tool == &ed_tool_paste) {
+        ed_vp_tool(vp, &ed_tool_select);        /* Esc gives up Paste */
+    } else if (vp->app->tool == &ed_tool_select &&
+               vp->app->model.npath > 0) {
+        ed_md_leave(&vp->app->model);   /* Esc in Select: close the group */
+        sync(vp);
+    }
+}
+
+void ed_vp_paste(ed_viewport *vp, int here)
+{
+    ed_app *a = vp->app;
+    Window r, ch;
+    int rx, ry, x, y;
+    unsigned int st;
+
+    if (a->placing && a->tool == &ed_tool_paste)
+        ed_vp_tool(vp, &ed_tool_select);    /* Place gives way */
+    a->placing = 0;
+
+    if (here) {
+        ed_vp_cancel(vp);
+        tool_ctx(vp);
+        if (ed_tl_paste_in_place(&vp->tc) == ED_G_FAIL)
+            ed_app_hint(a, a->res.hints[ED_HINT_REFUSED]);
+        sync(vp);
+        return;
+    }
+    ed_vp_tool(vp, &ed_tool_paste);
+    /* the pointer already over the view (Ctrl+V): show the paste now */
+    if (a->tool == &ed_tool_paste &&
+        XQueryPointer(a->dpy, vp->win, &r, &ch, &rx, &ry, &x, &y, &st) &&
+        x >= 0 && y >= 0 && x < (int)vp->w && y < (int)vp->h)
+        tool_event(vp, ED_TE_MOTION, x, y, st, 0);
+}
+
+void ed_vp_place(ed_viewport *vp, int k)
+{
+    ed_app *a = vp->app;
+    Window r, ch;
+    int rx, ry, x, y;
+    unsigned int st;
+
+    ed_vp_cancel(vp);
+    if (a->tool == &ed_tool_paste)
+        ed_vp_tool(vp, &ed_tool_select);
+    ed_md_new(&a->place);
+    ed_md_clip_def(&a->model, k, &a->place);
+    a->placing = 1;
+    ed_vp_tool(vp, &ed_tool_paste);
+    if (a->tool == &ed_tool_paste &&
+        XQueryPointer(a->dpy, vp->win, &r, &ch, &rx, &ry, &x, &y, &st) &&
+        x >= 0 && y >= 0 && x < (int)vp->w && y < (int)vp->h)
+        tool_event(vp, ED_TE_MOTION, x, y, st, 0);
+}
+
+void ed_vp_bed(ed_viewport *vp, int center)
+{
+    ed_app *a = vp->app;
+
+    ed_vp_cancel(vp);
+    tool_ctx(vp);
+    if (ed_tl_bed(&vp->tc, center, a->bed.x, a->bed.y) == ED_G_FAIL)
+        ed_app_hint(a, a->res.hints[ED_HINT_REFUSED]);
+    sync(vp);
+}
+
+void ed_vp_fps_test(ed_viewport *vp, double secs)
+{
+    double now = ed_time_ms();
+
+    vp->test_t0 = now + 1000.0;         /* one second to settle */
+    vp->test_end = vp->test_t0 + secs * 1000.0;
+    vp->test_frames = 0;
+    vp->test_ms = 0.0;
+    set_spin(vp, 1);
+}
+
+/* the tools' yes/no questions: a modal dialog */
+static int vp_ask(ed_tctx *c, int what)
+{
+    return ed_app_ask((ed_app *)c->askctx, what);
+}
+
+/* ---- life cycle ---------------------------------------------------- */
+
+ed_viewport *ed_vp_create(ed_app *a)
+{
+    static const unsigned int shapes[NCUR] = {
+        XC_left_ptr, XC_pencil, XC_draped_box, XC_exchange, XC_fleur,
+        XC_sizing, XC_sb_v_double_arrow, XC_crosshair
+    };
+    ed_viewport *vp;
+    XSetWindowAttributes swa;
+    Window wins[2];
+    int i;
+
+    vp = (ed_viewport *)ed_calloc(1, sizeof *vp);
+    vp->app = a;
+    da_size(vp, &vp->w, &vp->h);
+    /* a real camera before the first tool setup: a zero field of view
+       divides by zero, which traps on OSF/1 3.2 */
+    ed_cam_init(&vp->cam);
+
+    /* border_pixel and colormap must be given for a non-default visual */
+    swa.background_pixmap = None;
+    swa.border_pixel = 0;
+    swa.colormap = a->cmap;
+    swa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
+                     PointerMotionMask | LeaveWindowMask;
+    vp->win = XCreateWindow(a->dpy, XtWindow(a->da), 0, 0,
+                            (unsigned int)vp->w, (unsigned int)vp->h, 0,
+                            a->vis.depth, InputOutput, a->vis.visual,
+                            CWBackPixmap | CWBorderPixel | CWColormap |
+                            CWEventMask, &swa);
+    XMapWindow(a->dpy, vp->win);
+    for (i = 0; i < NCUR; i++)
+        vp->cur[i] = XCreateFontCursor(a->dpy, shapes[i]);
+
+    /* Ask the window manager to install the viewport's colormap. */
+    if (!a->vis.is_default) {
+        wins[0] = vp->win;
+        wins[1] = XtWindow(a->top);
+        XSetWMColormapWindows(a->dpy, XtWindow(a->top), wins, 2);
+    }
+
+    ed_xc_palette(&vp->pal, a->dpy, a->cmap, a->vis.cls, a->vis.depth,
+                  a->vis.cmap_size, a->mono,
+                  a->vis.is_default ? BlackPixel(a->dpy, a->scr) : 1UL,
+                  a->vis.is_default ? WhitePixel(a->dpy, a->scr) : 0UL);
+    vp->pal.visual = a->vis.visual;
+    if (a->verbose)
+        fprintf(stderr, "etchdown: palette: %s, %d cells, %d nearest, "
+                "sky %s\n", vp->pal.mono ? "mono" : "color",
+                vp->pal.ncells, vp->pal.nearest,
+                vp->pal.nsky ? "gradient" : "flat");
+    vp->be = ed_xw_create(a->dpy, vp->win, a->vis.depth, &vp->pal, vp->w,
+                          vp->h, a->res.tip_font);
+    vp->be->poll = poll_input;
+    vp->be->poll_arg = (XtPointer)vp;
+
+    vp->style.axes = 1;
+    vp->style.ground = 1;
+    vp->style.mono = vp->pal.mono;
+    vp->style.bed = a->res.show_bed && a->bed.x > 0.0;
+    vp->style.figure = a->res.show_figure;
+    vp->lod_on = 1;
+    ed_ms_init(&vp->ms);
+    ed_scn_init(&vp->scn);
+    ed_scn_set_bed(&vp->scn, a->bed.x, a->bed.y, a->bed.z);
+    ed_inf_init(&vp->ic);
+    vp->tc.m = &a->model;
+    vp->tc.ic = &vp->ic;
+    vp->tc.tips = (const char *const *)a->res.tips;
+    vp->tc.stips = (const char *const *)a->res.stips;
+    vp->tc.ask = vp_ask;
+    vp->tc.askctx = a;
+    vp->tc.ap = APERTURE;
+    ed_md_watch(&a->model, model_cb, vp);
+
+    vp->scene = -1;
+    for (i = 0; a->scene != NULL && ed_ts_names[i] != NULL; i++)
+        if (ed_strcasecmp(a->scene, ed_ts_names[i]) == 0)
+            vp->scene = i;
+    load_scene(vp, vp->scene);
+    a->tool = NULL;
+    ed_vp_tool(vp, &ed_tool_select);
+    render(vp, 0, 0);
+    hint_idle(vp);
+    if (a->spin)
+        set_spin(vp, 1);
+    return vp;
+}
+
+void ed_vp_destroy(ed_viewport *vp)
+{
+    int i;
+
+    if (vp->timer != 0)
+        XtRemoveTimeOut(vp->timer);
+    if (vp->work != 0)
+        XtRemoveWorkProc(vp->work);
+    if (vp->rest != 0)
+        XtRemoveTimeOut(vp->rest);
+    vp->be->close(vp->be);
+    if (vp->app->verbose)
+        fprintf(stderr, "etchdown: %d colors for materials%s\n",
+                vp->pal.nmat, vp->pal.full ? " (colormap full)" : "");
+    ed_xc_free(&vp->pal);
+    ed_scn_free(&vp->scn);
+    ed_ms_free(&vp->ms);
+    ed_inf_free(&vp->ic);
+    for (i = 0; i < NCUR; i++)
+        XFreeCursor(vp->app->dpy, vp->cur[i]);
+    XDestroyWindow(vp->app->dpy, vp->win);
+    ed_free(vp);
+}
+
+int ed_vp_owns(ed_viewport *vp, Window w)
+{
+    return w == vp->win;
+}
+
+void ed_vp_resize(ed_viewport *vp)
+{
+    int w, h;
+
+    da_size(vp, &w, &h);
+    if (w == vp->w && h == vp->h)
+        return;
+    vp->w = w;
+    vp->h = h;
+    XResizeWindow(vp->app->dpy, vp->win, (unsigned int)w, (unsigned int)h);
+    vp->be->resize(vp->be, w, h);
+    tool_refresh(vp);
+    render(vp, 0, 0);
+}
+
+/* ---- mouse --------------------------------------------------------- */
+
+static void start_nav(ed_viewport *vp, XButtonEvent *be, int mode)
+{
+    vp->anim = 0;
+    set_spin(vp, 0);
+    vp->pend = vp->cam;
+    vp->pend_ok = 1;
+    vp->nav_btn = (int)be->button;
+    vp->lx = vp->px = be->x;
+    vp->ly = vp->py = be->y;
+    vp->fps_t0 = 0.0;
+    vp->nav = mode;
+    vp->nav_shift = 0;
+    if (mode == NAV_ZOOM)
+        vp->pivot = pick(vp, be->x, be->y);
+    if (mode != NAV_ZWIN)
+        overlay_only(vp);       /* the tool's feedback goes while moving */
+}
+
+/* The right button: the tool lets go; what is under the pointer is
+   selected unless it already is; the context menu comes on the release
+   (its pointer grab then has a current time). */
+static void context(ed_viewport *vp, XButtonEvent *be)
+{
+    ed_model *m = &vp->app->model;
+    ed_hit h;
+    int k;
+
+    ed_vp_cancel(vp);
+    tool_ctx(vp);
+    if (ed_pick_any(vp->tc.cam, m->as, m->sets, m->nsets, (double)be->x,
+                    (double)be->y, APERTURE,
+                    vp->app->show_hidden ? ED_PICK_HIDDEN : 0, &h)) {
+        k = h.kind == ED_HIT_EDGE ? ED_SK_EDGE : h.kind == ED_HIT_FACE ?
+            ED_SK_FACE : h.kind == ED_HIT_GUIDE ? ED_SK_GUIDE : ED_SK_INST;
+        if (!ed_md_sel(m, k, h.h))
+            ed_md_sel_set(m, k, h.h, ED_SEL_SET);
+    }
+    sync(vp);
+    vp->ctx_down = 1;
+}
+
+static void press(ed_viewport *vp, XButtonEvent *be)
+{
+    unsigned int b = be->button, st = be->state;
+    int orbit_btn, dbl, tn;
+    Time multi = (Time)XtGetMultiClickTime(vp->app->dpy);
+    ed_camera c;
+
+    if (b == Button4 || b == Button5) {         /* wheel, where present */
+        zoom_step(vp, be->x, be->y, b == Button4 ? WHEEL_STEP
+                                                 : 1.0 / WHEEL_STEP);
+        return;
+    }
+    if (vp->nav != NAV_NONE || vp->tool_down)
+        return;                                 /* one drag at a time */
+
+    /* The orbit button (middle, or EtchDown*orbitButton), or Alt+left for
+       two-button mice and X terminals (UX_SPEC 3.1). */
+    orbit_btn = (int)b == vp->app->res.orbit_button ||
+                (b == Button1 && (st & Mod1Mask));
+    if (b == Button3 && !orbit_btn) {
+        context(vp, be);
+        return;
+    }
+    if (b != Button1 && !orbit_btn)
+        return;
+
+    if (orbit_btn) {
+        dbl = be->time - vp->ob_time < multi &&
+              abs(be->x - vp->ob_x) <= 4 && abs(be->y - vp->ob_y) <= 4;
+        vp->ob_time = be->time;
+        vp->ob_x = be->x;
+        vp->ob_y = be->y;
+        if (dbl) {                      /* re-center on the point */
+            vp->ob_time = 0;
+            c = vp->cam;
+            ed_nav_recenter(&c, pick(vp, be->x, be->y));
+            go_to(vp, &c, 1);
+            return;
+        }
+        start_nav(vp, be, (st & ShiftMask) ? NAV_PAN :
+                          (st & ControlMask) ? NAV_ZOOM : NAV_ORBIT);
+        vp->nav_shift = vp->nav != NAV_ZOOM;
+        return;
+    }
+
+    /* the left button */
+    if (vp->zwin) {
+        start_nav(vp, be, NAV_ZWIN);
+        return;
+    }
+    tn = vp->app->tool != NULL ? vp->app->tool->nav : ED_TN_NONE;
+    if (tn != ED_TN_NONE) {
+        start_nav(vp, be, tn == ED_TN_PAN ? NAV_PAN :
+                          tn == ED_TN_ZOOM ? NAV_ZOOM :
+                          (st & ShiftMask) ? NAV_PAN : NAV_ORBIT);
+        /* the Pan and Zoom tools stay what they are; the Orbit tool pans
+           with Shift, as the orbit button does */
+        vp->nav_shift = tn == ED_TN_ORBIT;
+        return;
+    }
+    if (be->time - vp->lt < multi && abs(be->x - vp->lcx) <= 4 &&
+        abs(be->y - vp->lcy) <= 4 && vp->clicks < 3)
+        vp->clicks++;
+    else
+        vp->clicks = 1;
+    vp->lt = be->time;
+    vp->lcx = be->x;
+    vp->lcy = be->y;
+    vp->tool_down = 1;
+    set_spin(vp, 0);
+    tool_event(vp, ED_TE_PRESS, be->x, be->y, st, vp->clicks);
+}
+
+static void motion(ed_viewport *vp, XEvent *ev)
+{
+    XEvent next;
+    int x, y;
+
+    /* motion compression: only the newest position matters */
+    while (XCheckTypedWindowEvent(vp->app->dpy, vp->win, MotionNotify,
+                                  &next))
+        *ev = next;
+    x = ev->xmotion.x;
+    y = ev->xmotion.y;
+
+    if (vp->nav == NAV_NONE) {
+        if (!vp->spinning && !vp->anim)
+            tool_event(vp, ED_TE_MOTION, x, y, ev->xmotion.state, 0);
+        return;
+    }
+    if (x == vp->lx && y == vp->ly)
+        return;
+
+    if (vp->nav == NAV_ZWIN) {
+        ed_oitem *o = &vp->zrect;
+
+        memset(o, 0, sizeof *o);
+        o->kind = ED_OV_RECT;
+        o->x0 = vp->px;
+        o->y0 = vp->py;
+        o->x1 = x;
+        o->y1 = y;
+        /* blue: black dashes vanish in a dense model */
+        o->color = ED_COL_SELECT;
+        o->dash = ED_DASH_SOLID;
+        vp->nov = 1;
+        overlay_only(vp);
+        vp->lx = x;
+        vp->ly = y;
+        return;
+    }
+
+    if (vp->pend_ok) {
+        push_hist(vp, &vp->pend);
+        vp->pend_ok = 0;
+    }
+    /* Shift switches orbit to pan and back mid-drag, as in SketchUp; not
+       a drag of the Pan tool */
+    if (vp->nav_shift && (vp->nav == NAV_ORBIT || vp->nav == NAV_PAN))
+        vp->nav = (ev->xmotion.state & ShiftMask) ? NAV_PAN : NAV_ORBIT;
+
+    switch (vp->nav) {
+    case NAV_ORBIT:
+        ed_cam_orbit(&vp->cam, -(x - vp->lx) * ORBIT_RATE,
+                     (y - vp->ly) * ORBIT_RATE);
+        break;
+    case NAV_PAN:
+        ed_cam_update(&vp->cam, vp->w, vp->h);
+        ed_nav_pan(&vp->cam, (double)(x - vp->lx), (double)(y - vp->ly));
+        break;
+    case NAV_ZOOM:
+        ed_cam_update(&vp->cam, vp->w, vp->h);
+        ed_nav_zoom_about(&vp->cam, vp->pivot,
+                          exp((y - vp->ly) * ZOOM_RATE));
+        break;
+    }
+    vp->lx = x;
+    vp->ly = y;
+    render(vp, nav_lod(vp), 0);
+    count_frame(vp);
+}
+
+static void release(ed_viewport *vp, XButtonEvent *be)
+{
+    ed_camera c;
+
+    if (be->button == Button3 && vp->ctx_down) {
+        vp->ctx_down = 0;
+        ed_ctx_menu(vp->app, (XEvent *)be);
+        return;
+    }
+    if (vp->tool_down && be->button == Button1 && vp->nav == NAV_NONE) {
+        vp->tool_down = 0;
+        tool_event(vp, ED_TE_RELEASE, be->x, be->y, be->state, vp->clicks);
+        return;
+    }
+    if ((int)be->button != vp->nav_btn)
+        return;
+    if (vp->nav == NAV_ZWIN) {
+        vp->nov = 0;
+        vp->nav = NAV_NONE;
+        if (abs(be->x - vp->px) > 2 && abs(be->y - vp->py) > 2) {
+            vp->zwin = 0;
+            c = vp->cam;
+            ed_cam_update(&c, vp->w, vp->h);
+            ed_nav_zoom_window(&c, (double)vp->px, (double)vp->py,
+                               (double)be->x, (double)be->y);
+            overlay_only(vp);
+            go_to(vp, &c, 1);
+        } else {
+            overlay_only(vp);           /* a click: stay armed */
+        }
+    }
+    vp->nav = NAV_NONE;
+    vp->nav_btn = 0;
+    vp->pend_ok = 0;
+    vp->fps_t0 = 0.0;
+    if (!vp->spinning)
+        hint_idle(vp);
+    if (!vp->anim) {
+        tool_refresh(vp);
+        overlay_only(vp);
+    }
+    request_full(vp);
+}
+
+void ed_vp_event(ed_viewport *vp, XEvent *ev)
+{
+    switch (ev->type) {
+    case Expose:
+        vp->be->expose(vp->be, ev->xexpose.x, ev->xexpose.y,
+                       ev->xexpose.width, ev->xexpose.height);
+        break;
+    case ButtonPress:
+        press(vp, &ev->xbutton);
+        break;
+    case MotionNotify:
+        motion(vp, ev);
+        break;
+    case ButtonRelease:
+        release(vp, &ev->xbutton);
+        break;
+    case LeaveNotify:
+        if (vp->nav == NAV_NONE && !vp->tool_down)
+            tool_event(vp, ED_TE_LEAVE, 0, 0, 0, 0);
+        break;
+    }
+}
+
+/* Only the software backend exists so far: PEX or GL ones would say
+   "hardware" here. */
+void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
+{
+    ed_snprintf(buf, n, vp->app->res.about_soft,
+                ed_xw_shm(vp->be) ? "MIT-SHM" : "XPutImage");
+}

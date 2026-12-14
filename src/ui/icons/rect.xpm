@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "rectangle": original art, made by tools/mkicons.py */
+static const char *const rect_xpm[] = {
+"24 24 3 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"  kkk                   ",
+"  kkkkkkkkkkkkkkkkkkk   ",
+"  kkkccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kccccccccccccccckkk  ",
+"   kkkkkkkkkkkkkkkkkkk  ",
+"                   kkk  ",
+"                        ",
+"                        ",
+"                        ",
+"                        "
+};

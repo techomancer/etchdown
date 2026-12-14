@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "rotate": original art, made by tools/mkicons.py */
+static const char *const rotate_xpm[] = {
+"24 24 3 1",
+"  c None",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"          rrrrr         ",
+"        rrrrrrrrr       ",
+"      rrrrrrrrrrrrr     ",
+"      rrrr     rrrr     ",
+"     rrrr       rr      ",
+"    rrrr                ",
+"    rrrr                ",
+"    rrr    kk           ",
+"    rrr    kkkkkkkkkkk  ",
+"    rrr                 ",
+"    rrrr                ",
+"    rrrr                ",
+"     rrrr               ",
+"      rrrr  rrrr        ",
+"      rrrrrrrrrrrrrr    ",
+"        rrrrrrrrrrr     ",
+"          rrrrrrrr      ",
+"              rrrr      ",
+"               rr       ",
+"               r        "
+};

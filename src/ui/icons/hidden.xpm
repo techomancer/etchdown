@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "hiddenLine": original art, made by tools/mkicons.py */
+static const char *const hidden_xpm[] = {
+"24 24 3 1",
+"  c None",
+"k c #000000",
+"w c #FFFFFF",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kwwwwwwwwwwwkk ",
+"        kwwwwwwwwwwwkwk ",
+"       kwwwwwwwwwwwkwwk ",
+"      kwwwwwwwwwwwkwwwk ",
+"     kwwwwwwwwwwwkwwwwk ",
+"    kwwwwwwwwwwwkwwwwwk ",
+"   kkkkkkkkkkkkkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwwk ",
+"   kwwwwwwwwwwwkwwwwwk  ",
+"   kwwwwwwwwwwwkwwwwk   ",
+"   kwwwwwwwwwwwkwwwk    ",
+"   kwwwwwwwwwwwkwwk     ",
+"   kwwwwwwwwwwwkwk      ",
+"   kwwwwwwwwwwwkk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

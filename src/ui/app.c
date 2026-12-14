@@ -1,0 +1,981 @@
+/*
+ * app.c - Xt/Motif setup, fallback resources and the event loop.
+ *
+ * Integer resources are always set through XtSetArg() arrays, never
+ * XtVaSetValues(): Xt reads varargs as long (XtArgVal), and an int
+ * passed through "..." is not a long on LP64 targets (Alpha, Linux).
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <X11/Xatom.h>
+#include <Xm/Xm.h>
+#include <X11/StringDefs.h> /* XtRInt...: X11R4 Intrinsic.h lacks them */
+#include <Xm/AtomMgr.h>     /* Motif 1.2: XmInternAtom, for Protocols.h */
+#include <Xm/Protocols.h>
+#include "port/ed_port.h"
+#include "ui/app.h"
+#include "ui/viewport.h"
+
+/*
+ * Compiled-in defaults, so EtchDown runs with nothing installed
+ * (HPUX9.md section 3).  An EtchDown app-defaults file may override them.
+ */
+static String fallback[] = {
+    "EtchDown.title: Untitled - EtchDown",
+    "EtchDown.iconName: EtchDown",
+
+    /* IRIX 5 and 6: the colors and fonts of the desktop's scheme
+       (IndigoMagic or the user's), as SGI's own programs.  CDE and VUE
+       give theirs without a resource.  No colors or fonts here: they
+       would hide the desktop's. */
+    "*sgiMode: True",
+    "*useSchemes: all",
+
+    "*menuBar.file.labelString: File",
+    "*menuBar.file.mnemonic: F",
+    "*fileMenu.new.labelString: New",
+    "*fileMenu.new.mnemonic: N",
+    "*fileMenu.new.accelerator: Ctrl<Key>n",
+    "*fileMenu.new.acceleratorText: Ctrl+N",
+    "*fileMenu.open.labelString: Open...",
+    "*fileMenu.open.mnemonic: O",
+    "*fileMenu.open.accelerator: Ctrl<Key>o",
+    "*fileMenu.open.acceleratorText: Ctrl+O",
+    "*fileMenu.save.labelString: Save",
+    "*fileMenu.save.mnemonic: S",
+    "*fileMenu.save.accelerator: Ctrl<Key>s",
+    "*fileMenu.save.acceleratorText: Ctrl+S",
+    "*fileMenu.saveAs.labelString: Save As...",
+    "*fileMenu.saveAs.mnemonic: A",
+    "*fileMenu.saveAs.accelerator: Ctrl Shift<Key>s",
+    "*fileMenu.saveAs.acceleratorText: Ctrl+Shift+S",
+    "*fileMenu.import.labelString: Import",
+    "*fileMenu.import.mnemonic: I",
+    "*importMenu.importStl.labelString: STL...",
+    "*importMenu.importStl.mnemonic: S",
+    "*fileMenu.export.labelString: Export",
+    "*fileMenu.export.mnemonic: E",
+    "*exportMenu.exportStl.labelString: STL (3D printing)...",
+    "*exportMenu.exportStl.mnemonic: S",
+    "*exportMenu.export3mf.labelString: 3MF (3D printing, slicers)...",
+    "*exportMenu.export3mf.mnemonic: 3",
+    "*exportMenu.exportObj.labelString: OBJ (Blender, games)...",
+    "*exportMenu.exportObj.mnemonic: O",
+    "*fileMenu.quit.labelString: Quit",
+    "*fileMenu.quit.mnemonic: Q",
+    "*fileMenu.quit.accelerator: Ctrl<Key>q",
+    "*fileMenu.quit.acceleratorText: Ctrl+Q",
+
+    "*menuBar.edit.labelString: Edit",
+    "*menuBar.edit.mnemonic: E",
+    "*editMenu.undo.labelString: Undo",
+    "*editMenu.undo.mnemonic: U",
+    "*editMenu.undo.accelerator: Ctrl<Key>z",
+    "*editMenu.undo.acceleratorText: Ctrl+Z",
+    "*editMenu.redo.labelString: Redo",
+    "*editMenu.redo.mnemonic: R",
+    "*editMenu.redo.accelerator: Ctrl<Key>y",
+    "*editMenu.redo.acceleratorText: Ctrl+Y",
+    "*editMenu.cut.labelString: Cut",
+    "*editMenu.cut.mnemonic: t",
+    "*editMenu.cut.accelerator: Ctrl<Key>x",
+    "*editMenu.cut.acceleratorText: Ctrl+X",
+    "*editMenu.copy.labelString: Copy",
+    "*editMenu.copy.mnemonic: C",
+    "*editMenu.copy.accelerator: Ctrl<Key>c",
+    "*editMenu.copy.acceleratorText: Ctrl+C",
+    "*editMenu.paste.labelString: Paste",
+    "*editMenu.paste.mnemonic: P",
+    "*editMenu.paste.accelerator: Ctrl<Key>v",
+    "*editMenu.paste.acceleratorText: Ctrl+V",
+    "*editMenu.pasteInPlace.labelString: Paste in Place",
+    "*editMenu.pasteInPlace.mnemonic: i",
+    "*editMenu.erase.labelString: Erase",
+    "*editMenu.erase.mnemonic: E",
+    "*editMenu.erase.acceleratorText: Delete",
+    "*editMenu.selectAll.labelString: Select All",
+    "*editMenu.selectAll.mnemonic: A",
+    "*editMenu.selectAll.accelerator: Ctrl<Key>a",
+    "*editMenu.selectAll.acceleratorText: Ctrl+A",
+    "*editMenu.selectNone.labelString: Select None",
+    "*editMenu.selectNone.mnemonic: N",
+    "*editMenu.selectNone.accelerator: Ctrl<Key>t",
+    "*editMenu.selectNone.acceleratorText: Ctrl+T",
+    "*editMenu.makeGroup.labelString: Make Group",
+    "*editMenu.makeGroup.mnemonic: G",
+    "*editMenu.makeGroup.accelerator: Ctrl<Key>g",
+    "*editMenu.makeGroup.acceleratorText: Ctrl+G",
+    "*editMenu.makeComponent.labelString: Make Component",
+    "*editMenu.makeComponent.mnemonic: k",
+    "*editMenu.makeComponent.acceleratorText: G",
+    "*editMenu.explode.labelString: Explode",
+    "*editMenu.explode.mnemonic: x",
+    "*editMenu.makeUnique.labelString: Make Unique",
+    "*editMenu.makeUnique.mnemonic: q",
+    "*editMenu.editGroup.labelString: Edit Group",
+    "*editMenu.editGroup.mnemonic: d",
+    "*editMenu.closeGroup.labelString: Close Group",
+    "*editMenu.closeGroup.mnemonic: o",
+    "*editMenu.intersectFaces.labelString: Intersect Faces",
+    "*editMenu.intersectFaces.mnemonic: F",
+    "*intersectFacesMenu.intersectModel.labelString: With Model",
+    "*intersectFacesMenu.intersectModel.mnemonic: M",
+    "*intersectFacesMenu.intersectSelection.labelString: With Selection",
+    "*intersectFacesMenu.intersectSelection.mnemonic: S",
+    "*intersectFacesMenu.intersectContext.labelString: With Context",
+    "*intersectFacesMenu.intersectContext.mnemonic: C",
+    "*editMenu.reverseFaces.labelString: Reverse Faces",
+    "*editMenu.reverseFaces.mnemonic: v",
+    "*editMenu.deleteGuides.labelString: Delete Guides",
+    "*editMenu.deleteGuides.mnemonic: l",
+    "*contextMenu.entityInfo.labelString: Entity Info",
+    "*contextMenu.erase.labelString: Erase",
+    "*contextMenu.intersectFaces.labelString: Intersect Faces",
+    "*contextMenu.reverseFaces.labelString: Reverse Faces",
+    "*contextMenu.makeGroup.labelString: Make Group",
+    "*contextMenu.explode.labelString: Explode",
+    "*contextMenu.makeComponent.labelString: Make Component",
+    "*contextMenu.makeUnique.labelString: Make Unique",
+    "*contextMenu.editGroup.labelString: Edit Group",
+    "*contextMenu.closeGroup.labelString: Close Group",
+    "*contextMenu.selectAll.labelString: Select All",
+    "*contextMenu.selectNone.labelString: Select None",
+    "*contextMenu.deleteGuides.labelString: Delete Guides",
+    "*contextMenu.dropToBed.labelString: Drop to Bed",
+    "*contextMenu.centerOnBed.labelString: Center on Bed",
+
+    "*menuBar.view.labelString: View",
+    "*menuBar.view.mnemonic: V",
+    "*viewMenu.toolbars.labelString: Toolbars",
+    "*viewMenu.toolbars.mnemonic: T",
+    "*toolbarsMenu.standard.labelString: Standard",
+    "*toolbarsMenu.standard.mnemonic: S",
+    "*toolbarsMenu.largeToolSet.labelString: Large Tool Set",
+    "*toolbarsMenu.largeToolSet.mnemonic: L",
+    "*tip*background: #FFFFE1",
+    "*tip*foreground: black",
+    "*tip.borderWidth: 1",
+    "*tipLabel.marginWidth: 4",
+    "*viewMenu.faceStyle.labelString: Face Style",
+    "*viewMenu.faceStyle.mnemonic: F",
+    "*faceStyleMenu.wireframe.labelString: Wireframe",
+    "*faceStyleMenu.wireframe.mnemonic: W",
+    "*faceStyleMenu.hiddenLine.labelString: Hidden Line",
+    "*faceStyleMenu.hiddenLine.mnemonic: H",
+    "*faceStyleMenu.shaded.labelString: Shaded",
+    "*faceStyleMenu.shaded.mnemonic: S",
+    "*faceStyleMenu.monochrome.labelString: Monochrome",
+    "*faceStyleMenu.monochrome.mnemonic: M",
+    "*faceStyleMenu.xray.labelString: X-ray",
+    "*faceStyleMenu.xray.mnemonic: X",
+    "*faceStyleMenu.backEdges.labelString: Back Edges",
+    "*faceStyleMenu.backEdges.mnemonic: B",
+    "*faceStyleMenu.backEdges.acceleratorText: K",
+    "*viewMenu.axes.labelString: Axes",
+    "*viewMenu.axes.mnemonic: A",
+    "*viewMenu.ground.labelString: Sky and Ground",
+    "*viewMenu.ground.mnemonic: G",
+    "*viewMenu.hidden.labelString: Hidden Geometry",
+    "*viewMenu.hidden.mnemonic: H",
+    "*viewMenu.printerBed.labelString: Printer Bed",
+    "*viewMenu.printerBed.mnemonic: B",
+    "*viewMenu.printer.labelString: Printer",
+    "*viewMenu.printer.mnemonic: P",
+    "*viewMenu.scaleFigure.labelString: Banana for Scale",
+    "*viewMenu.scaleFigure.mnemonic: S",
+
+    "*menuBar.camera.labelString: Camera",
+    "*menuBar.camera.mnemonic: C",
+    "*cameraMenu.previous.labelString: Previous",
+    "*cameraMenu.previous.mnemonic: P",
+    "*cameraMenu.views.labelString: Standard Views",
+    "*cameraMenu.views.mnemonic: S",
+    "*viewsMenu.iso.labelString: Iso",
+    "*viewsMenu.iso.mnemonic: I",
+    "*viewsMenu.iso.accelerator: Ctrl<Key>1",
+    "*viewsMenu.iso.acceleratorText: Ctrl+1",
+    "*viewsMenu.top.labelString: Top",
+    "*viewsMenu.top.mnemonic: T",
+    "*viewsMenu.top.accelerator: Ctrl<Key>2",
+    "*viewsMenu.top.acceleratorText: Ctrl+2",
+    "*viewsMenu.front.labelString: Front",
+    "*viewsMenu.front.mnemonic: F",
+    "*viewsMenu.front.accelerator: Ctrl<Key>3",
+    "*viewsMenu.front.acceleratorText: Ctrl+3",
+    "*viewsMenu.right.labelString: Right",
+    "*viewsMenu.right.mnemonic: R",
+    "*viewsMenu.right.accelerator: Ctrl<Key>4",
+    "*viewsMenu.right.acceleratorText: Ctrl+4",
+    "*viewsMenu.back.labelString: Back",
+    "*viewsMenu.back.mnemonic: B",
+    "*viewsMenu.back.accelerator: Ctrl<Key>5",
+    "*viewsMenu.back.acceleratorText: Ctrl+5",
+    "*viewsMenu.left.labelString: Left",
+    "*viewsMenu.left.mnemonic: L",
+    "*viewsMenu.left.accelerator: Ctrl<Key>6",
+    "*viewsMenu.left.acceleratorText: Ctrl+6",
+    "*viewsMenu.bottom.labelString: Bottom",
+    "*viewsMenu.bottom.mnemonic: o",
+    "*viewsMenu.bottom.accelerator: Ctrl<Key>7",
+    "*viewsMenu.bottom.acceleratorText: Ctrl+7",
+    "*cameraMenu.parallel.labelString: Parallel Projection",
+    "*cameraMenu.parallel.mnemonic: a",
+    "*cameraMenu.perspective.labelString: Perspective",
+    "*cameraMenu.perspective.mnemonic: e",
+    "*cameraMenu.zoomWindow.labelString: Zoom Window",
+    "*cameraMenu.zoomWindow.mnemonic: W",
+    "*cameraMenu.zoomWindow.accelerator: Ctrl Shift<Key>w",
+    "*cameraMenu.zoomWindow.acceleratorText: Ctrl+Shift+W",
+    "*cameraMenu.zoomExtents.labelString: Zoom Extents",
+    "*cameraMenu.zoomExtents.mnemonic: x",
+    "*cameraMenu.zoomExtents.accelerator: Shift<Key>z",
+    "*cameraMenu.zoomExtents.acceleratorText: Shift+Z",
+    "*cameraMenu.zoomIn.labelString: Zoom In",
+    "*cameraMenu.zoomIn.mnemonic: I",
+    "*cameraMenu.zoomIn.accelerator: <Key>Prior",
+    "*cameraMenu.zoomIn.acceleratorText: PgUp",
+    "*cameraMenu.zoomOut.labelString: Zoom Out",
+    "*cameraMenu.zoomOut.mnemonic: O",
+    "*cameraMenu.zoomOut.accelerator: <Key>Next",
+    "*cameraMenu.zoomOut.acceleratorText: PgDn",
+
+    "*menuBar.draw.labelString: Draw",
+    "*menuBar.draw.mnemonic: r",
+    "*drawMenu.line.labelString: Line",
+    "*drawMenu.line.mnemonic: L",
+    "*drawMenu.line.acceleratorText: L",
+    "*drawMenu.rectangle.labelString: Rectangle",
+    "*drawMenu.rectangle.mnemonic: R",
+    "*drawMenu.rectangle.acceleratorText: R",
+    "*drawMenu.circle.labelString: Circle",
+    "*drawMenu.circle.mnemonic: C",
+    "*drawMenu.circle.acceleratorText: C",
+    "*drawMenu.polygon.labelString: Polygon",
+    "*drawMenu.polygon.mnemonic: P",
+    "*drawMenu.arc.labelString: Arc",
+    "*drawMenu.arc.mnemonic: A",
+    "*drawMenu.arc.acceleratorText: A",
+
+    "*menuBar.tools.labelString: Tools",
+    "*menuBar.tools.mnemonic: T",
+    "*toolsMenu.select.labelString: Select",
+    "*toolsMenu.select.mnemonic: S",
+    "*toolsMenu.select.acceleratorText: Space",
+    "*toolsMenu.eraser.labelString: Eraser",
+    "*toolsMenu.eraser.mnemonic: E",
+    "*toolsMenu.eraser.acceleratorText: E",
+    "*toolsMenu.paintBucket.labelString: Paint Bucket",
+    "*toolsMenu.paintBucket.mnemonic: B",
+    "*toolsMenu.paintBucket.acceleratorText: B",
+    "*toolsMenu.pushpull.labelString: Push/Pull",
+    "*toolsMenu.pushpull.mnemonic: u",
+    "*toolsMenu.pushpull.acceleratorText: P",
+    "*toolsMenu.move.labelString: Move",
+    "*toolsMenu.move.mnemonic: M",
+    "*toolsMenu.move.acceleratorText: M",
+    "*toolsMenu.rotate.labelString: Rotate",
+    "*toolsMenu.rotate.mnemonic: R",
+    "*toolsMenu.rotate.acceleratorText: Q",
+    "*toolsMenu.solidTools.labelString: Solid Tools",
+    "*toolsMenu.solidTools.mnemonic: l",
+    "*solidToolsMenu.outerShell.labelString: Outer Shell",
+    "*solidToolsMenu.outerShell.mnemonic: O",
+    "*solidToolsMenu.solidIntersect.labelString: Intersect",
+    "*solidToolsMenu.solidIntersect.mnemonic: I",
+    "*solidToolsMenu.solidUnion.labelString: Union",
+    "*solidToolsMenu.solidUnion.mnemonic: U",
+    "*solidToolsMenu.solidSubtract.labelString: Subtract",
+    "*solidToolsMenu.solidSubtract.mnemonic: S",
+    "*solidToolsMenu.solidTrim.labelString: Trim",
+    "*solidToolsMenu.solidTrim.mnemonic: T",
+    "*solidToolsMenu.solidSplit.labelString: Split",
+    "*solidToolsMenu.solidSplit.mnemonic: p",
+    "*toolsMenu.followMe.labelString: Follow Me",
+    "*toolsMenu.followMe.mnemonic: w",
+    "*toolsMenu.offset.labelString: Offset",
+    "*toolsMenu.offset.mnemonic: f",
+    "*toolsMenu.offset.acceleratorText: F",
+    "*toolsMenu.protractor.labelString: Protractor",
+    "*toolsMenu.protractor.mnemonic: c",
+    "*toolsMenu.scale.labelString: Scale",
+    "*toolsMenu.scale.mnemonic: c",
+    "*toolsMenu.scale.acceleratorText: S",
+    "*toolsMenu.tape.labelString: Tape Measure",
+    "*toolsMenu.tape.mnemonic: T",
+    "*toolsMenu.tape.acceleratorText: T",
+    "*toolsMenu.orbit.labelString: Orbit",
+    "*toolsMenu.orbit.mnemonic: O",
+    "*toolsMenu.orbit.acceleratorText: O",
+    "*toolsMenu.pan.labelString: Pan",
+    "*toolsMenu.pan.mnemonic: P",
+    "*toolsMenu.pan.acceleratorText: H",
+    "*toolsMenu.zoom.labelString: Zoom",
+    "*toolsMenu.zoom.mnemonic: Z",
+    "*toolsMenu.dropToBed.labelString: Drop to Bed",
+    "*toolsMenu.dropToBed.mnemonic: D",
+    "*toolsMenu.centerOnBed.labelString: Center on Bed",
+    "*toolsMenu.centerOnBed.mnemonic: B",
+    "*toolsMenu.zoom.acceleratorText: Z",
+
+    "*menuBar.window.labelString: Window",
+    "*menuBar.window.mnemonic: W",
+    "*windowMenu.entityInfo.labelString: Entity Info",
+    "*windowMenu.entityInfo.mnemonic: E",
+    "*entityInfo.dialogTitle: Entity Info",
+    "*entityInfo.width: 260",
+    "*entityInfo*infoText.marginWidth: 8",
+    "*entityInfo*infoText.marginHeight: 8",
+    "*windowMenu.tags.labelString: Tags",
+    "*windowMenu.tags.mnemonic: T",
+    "*tags.dialogTitle: Tags",
+    "*tags.width: 320",
+    "*tags.height: 320",
+    "*tags*showHide.labelString: Show/Hide",
+    "*tags*new.labelString: New",
+    "*tags*rename.labelString: Rename",
+    "*tags*assign.labelString: Tag Selection",
+    "*tags*delete.labelString: Delete",
+    "*tags*close.labelString: Close",
+    "*windowMenu.materials.labelString: Materials",
+    "*windowMenu.materials.mnemonic: M",
+    "*materials.dialogTitle: Materials",
+    "*materials.width: 260",
+    "*materials*matList.visibleItemCount: 6",
+    "*materials*red.titleString: Red",
+    "*materials*green.titleString: Green",
+    "*materials*blue.titleString: Blue",
+    "*materials*new.labelString: New",
+    "*materials*apply.labelString: Apply",
+    "*materials*delete.labelString: Delete",
+    "*materials*close.labelString: Close",
+    "*editMenu.hide.labelString: Hide",
+    "*editMenu.hide.mnemonic: H",
+    "*editMenu.unhideAll.labelString: Unhide All",
+    "*contextMenu.hide.labelString: Hide",
+    "*windowMenu.outliner.labelString: Outliner",
+    "*windowMenu.outliner.mnemonic: O",
+    "*outliner.dialogTitle: Outliner",
+    "*outliner.width: 280",
+    "*outliner.height: 340",
+    "*outliner*close.labelString: Close",
+    "*windowMenu.components.labelString: Components",
+    "*windowMenu.components.mnemonic: C",
+    "*components.dialogTitle: Components",
+    "*components*compText.labelString: Components in the model:",
+    "*components*compText.marginWidth: 8",
+    "*components*compText.marginHeight: 6",
+    "*components.width: 320",
+    "*components.height: 300",
+    "*components*rename.labelString: Rename",
+    "*components*selectAll.labelString: Select",
+    "*components*place.labelString: Place",
+    "*components*close.labelString: Close",
+    "*windowMenu.solidInspector.labelString: Solid Inspector",
+    "*windowMenu.solidInspector.mnemonic: S",
+    "*files*selectionOnly.labelString: Export only the selection",
+    "*solidInspector.dialogTitle: Solid Inspector",
+    "*solidInspector*inspectList.width: 360",
+    "*solidInspector*inspectText.marginWidth: 8",
+    "*solidInspector*inspectText.marginHeight: 8",
+    "*solidInspector*inspectList.visibleItemCount: 6",
+    "*solidInspector*fix.labelString: Fix",
+    "*solidInspector*fixAll.labelString: Fix All",
+    "*solidInspector*zoom.labelString: Zoom",
+    "*solidInspector*close.labelString: Close",
+    "*ask.dialogTitle: EtchDown",
+    "*saveChanges.dialogTitle: EtchDown",
+    "*printCheck.dialogTitle: Print Check",
+    "*replace.dialogTitle: EtchDown",
+    "*fileError.dialogTitle: EtchDown",
+    "*fileWarning.dialogTitle: EtchDown",
+    "*fileNote.dialogTitle: EtchDown",
+    "*recover.dialogTitle: EtchDown",
+
+    "*menuBar.debug.labelString: Debug",
+    "*menuBar.debug.mnemonic: D",
+    "*debugMenu.cube.labelString: Scene: Cube",
+    "*debugMenu.cube.mnemonic: C",
+    "*debugMenu.stairs.labelString: Scene: Stairs",
+    "*debugMenu.stairs.mnemonic: t",
+    "*debugMenu.stress.labelString: Scene: Stress (5,000 edges)",
+    "*debugMenu.stress.mnemonic: S",
+    "*debugMenu.spin.labelString: Spin",
+    "*debugMenu.spin.mnemonic: p",
+    "*debugMenu.fps.labelString: Show Frame Rate",
+    "*debugMenu.fps.mnemonic: F",
+    "*debugMenu.lod.labelString: Navigation LOD",
+    "*debugMenu.lod.mnemonic: L",
+    "*debugMenu.validate.labelString: Validate Model",
+    "*debugMenu.validate.mnemonic: V",
+    "*debugMenu.dump.labelString: Dump Model to Standard Output",
+    "*debugMenu.dump.mnemonic: D",
+    "*debugMenu.dump.accelerator: Ctrl Shift<Key>d",
+    "*debugMenu.dump.acceleratorText: Ctrl+Shift+D",
+
+    "*menuBar.help.labelString: Help",
+    "*menuBar.help.mnemonic: H",
+    "*helpMenu.about.labelString: About EtchDown",
+    "*helpMenu.about.mnemonic: A",
+    "*about.dialogTitle: About EtchDown",
+
+    "*viewport.width: 800",
+    "*viewport.height: 560",
+    "*viewport.marginWidth: 0",
+    "*viewport.marginHeight: 0",
+
+    "*vcbLabel.labelString: Measurements",
+    "*vcbLabel.alignment: alignment_end",
+    "*vcb.columns: 14",
+    NULL
+};
+
+/* Strings the viewport shows in the status bar, and settings. */
+#define ED_RS(name, field, def) \
+    { name, "Text", XtRString, sizeof(String), \
+      XtOffsetOf(ed_res, field), XtRString, def }
+
+static XtResource resources[] = {
+    { "orbitButton", "OrbitButton", XtRInt, sizeof(int),
+      XtOffsetOf(ed_res, orbit_button), XtRString, "2" },
+    { "precision", "Precision", XtRInt, sizeof(int),
+      XtOffsetOf(ed_res, prec), XtRString, "1" },
+    ED_RS("units", units, "mm"),
+    ED_RS("faceStyle", face_style, "shaded"),
+    ED_RS("tipFont", tip_font,
+          "-*-helvetica-medium-r-normal--12-*-*-*-*-*-*-*"),
+    ED_RS("pathModel", path_model, "Model"),
+    ED_RS("pathGroup", path_group, "Group"),
+    ED_RS("pathSeparator", path_sep, " > "),
+    ED_RS("hintZoomWindow", hint_zwin,
+       "Drag a rectangle to zoom into.  Esc cancels."),
+    ED_RS("hintSelect", hints[ED_HINT_SELECT],
+       "Select objects.  Ctrl adds, Shift toggles, Ctrl+Shift removes.  "
+       "Drag right: window; left: crossing."),
+    ED_RS("hintLineStart", hints[ED_HINT_LINE0], "Select start point."),
+    ED_RS("hintLineEnd", hints[ED_HINT_LINE1],
+       "Select end point or type a length.  Arrows lock an axis; "
+       "hold Shift to keep a direction."),
+    ED_RS("hintEraser", hints[ED_HINT_ERASER],
+       "Click or drag over edges to erase.  Shift hides, Ctrl softens."),
+    ED_RS("hintOrbit", hints[ED_HINT_ORBIT],
+          "Drag to orbit.  Shift+drag pans."),
+    ED_RS("hintPan", hints[ED_HINT_PAN], "Drag to pan."),
+    ED_RS("hintZoom", hints[ED_HINT_ZOOM],
+          "Drag up to zoom in, down to zoom out."),
+    ED_RS("hintRefused", hints[ED_HINT_REFUSED],
+       "Not done: too close to other geometry."),
+    ED_RS("hintBadValue", hints[ED_HINT_BADVALUE],
+          "That value can't be used here."),
+    ED_RS("hintRectStart", hints[ED_HINT_RECT0],
+       "Select the first corner.  Arrows choose the plane."),
+    ED_RS("hintRectEnd", hints[ED_HINT_RECT1],
+       "Select the opposite corner, or type the size: 40,20."),
+    ED_RS("hintCircleCenter", hints[ED_HINT_CIRCLE0],
+       "Select the center.  Arrows choose the axis.  Type 24s: segments."),
+    ED_RS("hintCircleRadius", hints[ED_HINT_CIRCLE1],
+       "Select the radius, or type it."),
+    ED_RS("hintPolygonCenter", hints[ED_HINT_POLY0],
+       "Select the center.  Arrows choose the axis.  Type 6s: sides."),
+    ED_RS("hintPolygonRadius", hints[ED_HINT_POLY1],
+       "Select the radius, or type it."),
+    ED_RS("hintArcStart", hints[ED_HINT_ARC0],
+       "Select the start point.  Arrows choose the plane."),
+    ED_RS("hintArcEnd", hints[ED_HINT_ARC1],
+       "Select the end point, or type the length."),
+    ED_RS("hintArcBulge", hints[ED_HINT_ARC2],
+       "Select the bulge, or type it: 5, 12r (radius), 16s (segments)."),
+    ED_RS("hintPushStart", hints[ED_HINT_PUSH0],
+       "Select a face to push or pull.  Double-click repeats the last "
+       "distance."),
+    ED_RS("hintPushMove", hints[ED_HINT_PUSH1],
+       "Move to set the distance, or type it.  Hold Ctrl for a new face."),
+    ED_RS("hintPushLimit", hints[ED_HINT_PUSHLIM],
+       "Offset limited: the face stops where it meets other geometry."),
+    ED_RS("hintFollowStart", hints[ED_HINT_FOLLOW0],
+       "Select the path first (edges, or a face for its outline), then "
+       "pick Follow Me."),
+    ED_RS("hintFollowFace", hints[ED_HINT_FOLLOW1],
+       "Click the face to sweep along the path."),
+    ED_RS("hintSolidFirst", hints[ED_HINT_SOLID0],
+       "Click the first solid group."),
+    ED_RS("hintSolidSecond", hints[ED_HINT_SOLID1],
+       "Click the second solid group."),
+    ED_RS("hintCutFirst", hints[ED_HINT_CUT0],
+       "Click the solid group to subtract."),
+    ED_RS("hintCutSecond", hints[ED_HINT_CUT1],
+       "Click the solid group to subtract it from."),
+    ED_RS("hintNotSolid", hints[ED_HINT_NOTSOLID],
+       "That is not a solid group.  Window > Solid Inspector shows why."),
+    ED_RS("hintSolidEmpty", hints[ED_HINT_SOLIDEMPTY],
+       "Not done: nothing would be left."),
+    ED_RS("hintSolidFail", hints[ED_HINT_SOLIDFAIL],
+       "Not done: the result would not be a solid."),
+    ED_RS("hintNoCut", hints[ED_HINT_NOCUT],
+       "Not done: no faces cross there."),
+    ED_RS("hintPaint", hints[ED_HINT_PAINT],
+       "Click a face or group to paint it.  Ctrl: joined faces, Shift: all "
+       "with that material, Alt: take the material."),
+    ED_RS("hintMoveStart", hints[ED_HINT_MOVE0],
+       "Select the point to move from.  Hold Ctrl to copy."),
+    ED_RS("hintMoveEnd", hints[ED_HINT_MOVE1],
+       "Select the point to move to, or type a distance.  Arrows lock an "
+       "axis; hold Shift to keep the direction."),
+    ED_RS("hintRotateCenter", hints[ED_HINT_ROT0],
+       "Select the center.  Arrows choose the axis.  Hold Ctrl to copy."),
+    ED_RS("hintRotateStart", hints[ED_HINT_ROT1],
+       "Select a point that gives the start direction."),
+    ED_RS("hintRotateAngle", hints[ED_HINT_ROT2],
+       "Turn and click, or type the angle."),
+    ED_RS("hintTapeStart", hints[ED_HINT_TAPE0],
+       "Select a point to measure from, or an edge for a guide.  Ctrl "
+       "switches guides.  Type a length to resize the model."),
+    ED_RS("hintTapeEnd", hints[ED_HINT_TAPE1],
+       "Select the point to measure to.  Arrows lock an axis."),
+    ED_RS("hintScaleGrip", hints[ED_HINT_SCALE0],
+       "Select a grip.  Hold Ctrl to scale about the center."),
+    ED_RS("hintScaleDrag", hints[ED_HINT_SCALE1],
+       "Move to scale, or type a factor (2), factors (2,1,1) or a size "
+       "(45mm)."),
+    ED_RS("hintProtCenter", hints[ED_HINT_PROT0],
+       "Select the center.  Arrows choose the axis."),
+    ED_RS("hintProtBase", hints[ED_HINT_PROT1],
+       "Select a point on the base line."),
+    ED_RS("hintProtAngle", hints[ED_HINT_PROT2],
+       "Turn and click for a guide, or type the angle.  Ctrl: only "
+       "measure."),
+    ED_RS("hintOffsetFace", hints[ED_HINT_OFFSET0],
+       "Select a face to offset its edges."),
+    ED_RS("hintOffsetMove", hints[ED_HINT_OFFSET1],
+       "Move to set the distance, or type it."),
+    ED_RS("hintPaste", hints[ED_HINT_PASTE],
+       "Click to place the pasted entities.  Esc cancels."),
+    ED_RS("askResize", ask[ED_ASK_RESIZE],
+       "Resize the model?\nThe measured distance gets the length you typed."),
+    ED_RS("infoNone", iw[ED_IW_NONE], "No selection"),
+    ED_RS("infoEdge", iw[ED_IW_EDGE], "Edge"),
+    ED_RS("infoFace", iw[ED_IW_FACE], "Face"),
+    ED_RS("infoLength", iw[ED_IW_LENGTH], "Length"),
+    ED_RS("infoArea", iw[ED_IW_AREA], "Area"),
+    ED_RS("infoSize", iw[ED_IW_SIZE], "Size"),
+    ED_RS("infoCircle", iw[ED_IW_CIRCLE], "Circle"),
+    ED_RS("infoArc", iw[ED_IW_ARC], "Arc"),
+    ED_RS("infoPolygon", iw[ED_IW_POLYGON], "Polygon"),
+    ED_RS("infoRadius", iw[ED_IW_RADIUS], "radius"),
+    ED_RS("infoSegments", iw[ED_IW_SEGMENTS], "segments"),
+    ED_RS("infoSoft", iw[ED_IW_SOFT], "Soft"),
+    ED_RS("infoSmooth", iw[ED_IW_SMOOTH], "Smooth"),
+    ED_RS("infoHidden", iw[ED_IW_HIDDEN], "Hidden"),
+    ED_RS("infoEntities", iw[ED_IW_ENTITIES], "entities"),
+    ED_RS("infoEdges", iw[ED_IW_EDGES], "edges"),
+    ED_RS("infoFaces", iw[ED_IW_FACES], "faces"),
+    ED_RS("infoCenter", iw[ED_IW_CENTER], "Center"),
+    ED_RS("infoGroup", iw[ED_IW_GROUP], "Group"),
+    ED_RS("infoGroups", iw[ED_IW_GROUPS], "groups"),
+    ED_RS("infoGuide", iw[ED_IW_GUIDE], "Guide"),
+    ED_RS("infoGuidePoint", iw[ED_IW_GPOINT], "Guide Point"),
+    ED_RS("infoGuides", iw[ED_IW_GUIDES], "guides"),
+    ED_RS("infoPosition", iw[ED_IW_POS], "Position"),
+    ED_RS("infoSolid", iw[ED_IW_SOLID], "Solid Group"),
+    ED_RS("inspectStray", sw[ED_SI_STRAY], "Stray edges: %d"),
+    ED_RS("inspectHole", sw[ED_SI_HOLE], "Hole: %d edges"),
+    ED_RS("inspectInner", sw[ED_SI_INNER], "Inner faces: %d"),
+    ED_RS("inspectFlap", sw[ED_SI_FLAP], "Flaps: %d faces"),
+    ED_RS("inspectReversed", sw[ED_SI_REVERSED], "Reversed faces: %d"),
+    ED_RS("inspectShared", sw[ED_SI_SHARED], "Edges on 3 or more faces: %d"),
+    ED_RS("inspectTwisted", sw[ED_SI_TWIST], "Twisted edges: %d"),
+    ED_RS("inspectCross", sw[ED_SI_CROSS], "Faces that cross: %d"),
+    ED_RS("inspectCantCross", sw[ED_SW_CANT_CROSS],
+       "Faces that cross can't be fixed here: move one part out, or "
+       "erase it."),
+    ED_RS("inspectGroups", sw[ED_SI_GROUP], "Groups inside: %d"),
+    ED_RS("inspectSolid", sw[ED_SW_SOLID], "Solid.  Volume: %s"),
+    ED_RS("inspectNot", sw[ED_SW_NOT], "Not a solid: %d problems."),
+    ED_RS("inspectNot1", sw[ED_SW_NOT1], "Not a solid: 1 problem."),
+    ED_RS("inspectEmpty", sw[ED_SW_EMPTY],
+       "No faces here.  Select a group, or open one."),
+    ED_RS("inspectFixed", sw[ED_SW_FIXED], "Problems fixed: %s."),
+    ED_RS("inspectRefused", sw[ED_SW_REFUSED], "Can't fix: %s"),
+    ED_RS("inspectCantHole", sw[ED_SW_CANT_HOLE],
+       "This hole is not flat.  Draw edges across it, then fix again."),
+    ED_RS("inspectCantShared", sw[ED_SW_CANT_SHARED],
+       "Can't fix: move the parts apart, or erase what joins them."),
+    ED_RS("inspectCantGroup", sw[ED_SW_CANT_GROUP],
+       "Can't fix: explode the groups inside, or move them out."),
+    ED_RS("inspectCantTwist", sw[ED_SW_CANT_TWIST],
+       "Can't fix: the faces here can't all look out.  Erase them and "
+       "draw them again."),
+    ED_RS("inspectNoFix", sw[ED_SW_NOFIX],
+       "Nothing here can be fixed by itself."),
+    ED_RS("tagUntagged", sw[ED_SW_UNTAGGED], "Untagged"),
+    ED_RS("infoVolume", iw[ED_IW_VOLUME], "Volume"),
+    ED_RS("infoMass", iw[ED_IW_MASS], "Mass"),
+    ED_RS("infoComponent", iw[ED_IW_COMP], "Component"),
+    ED_RS("infoSolidComponent", iw[ED_IW_SOLIDC], "Solid Component"),
+    ED_RS("infoDefinition", iw[ED_IW_DEF], "Definition"),
+    ED_RS("infoInModel", iw[ED_IW_INMODEL], "In model"),
+    ED_RS("infoTag", iw[ED_IW_TAG], "Tag"),
+    ED_RS("infoMaterial", iw[ED_IW_MATERIAL], "Material"),
+    ED_RS("infoFront", iw[ED_IW_FRONT], "Front"),
+    ED_RS("infoBack", iw[ED_IW_BACK], "Back"),
+    ED_RS("infoDefault", iw[ED_IW_DEFMAT], "Default"),
+    ED_RS("tipSquare", stips[ED_ST_SQUARE], "Square"),
+    ED_RS("tipGolden", stips[ED_ST_GOLDEN], "Golden Section"),
+    ED_RS("tipHalfCircle", stips[ED_ST_HALF], "Half Circle"),
+    ED_RS("tipTangent", stips[ED_ST_TANGENT], "Tangent to Edge"),
+    ED_RS("tipFree", tips[ED_INF_FREE], ""),
+    ED_RS("tipEndpoint", tips[ED_INF_ENDPOINT], "Endpoint"),
+    ED_RS("tipMidpoint", tips[ED_INF_MIDPOINT], "Midpoint"),
+    ED_RS("tipOnEdge", tips[ED_INF_ONEDGE], "On Edge"),
+    ED_RS("tipOnFace", tips[ED_INF_ONFACE], "On Face"),
+    ED_RS("tipRed", tips[ED_INF_RED], "On Red Axis"),
+    ED_RS("tipGreen", tips[ED_INF_GREEN], "On Green Axis"),
+    ED_RS("tipBlue", tips[ED_INF_BLUE], "On Blue Axis"),
+    ED_RS("tipOrigin", tips[ED_INF_ORIGIN], "Origin"),
+    ED_RS("tipLine", tips[ED_INF_LINE], "On Line"),
+    ED_RS("tipCenter", tips[ED_INF_CENTER], "Center"),
+    ED_RS("tipFromPoint", tips[ED_INF_FROMPT], "From Point"),
+    ED_RS("tipParallel", tips[ED_INF_PARALLEL], "Parallel to Edge"),
+    ED_RS("tipPerpendicular", tips[ED_INF_PERP], "Perpendicular to Edge"),
+    ED_RS("tipGuidePoint", tips[ED_INF_GPOINT], "Guide Point"),
+    ED_RS("tipOnGuide", tips[ED_INF_ONGUIDE], "On Line"),
+    ED_RS("tipIntersection", tips[ED_INF_ISECT], "Intersection"),
+    ED_RS("labelNone", vl[ED_VL_NONE], "Measurements"),
+    ED_RS("labelLength", vl[ED_VL_LENGTH], "Length"),
+    ED_RS("labelDimensions", vl[ED_VL_DIMS], "Dimensions"),
+    ED_RS("labelRadius", vl[ED_VL_RADIUS], "Radius"),
+    ED_RS("labelSides", vl[ED_VL_SIDES], "Sides"),
+    ED_RS("labelBulge", vl[ED_VL_BULGE], "Bulge"),
+    ED_RS("labelDistance", vl[ED_VL_DIST], "Distance"),
+    ED_RS("labelAngle", vl[ED_VL_ANGLE], "Angle"),
+    ED_RS("labelScale", vl[ED_VL_SCALE], "Scale"),
+    ED_RS("wordUndo", undo_none, "Undo"),
+    ED_RS("wordRedo", redo_none, "Redo"),
+    ED_RS("wordModelOk", model_ok, "Model OK"),
+    ED_RS("wordModelBad", model_bad, "Model broken"),
+    ED_RS("fileUntitled", fs[ED_FS_UNTITLED], "Untitled"),
+    ED_RS("fileTitle", fs[ED_FS_TITLE], " - EtchDown"),
+    ED_RS("fileModified", fs[ED_FS_MODIFIED], " *"),
+    ED_RS("fileAskSave", fs[ED_FS_ASK_SAVE], "Save the changes to %s?"),
+    ED_RS("fileSave", fs[ED_FS_SAVE], "Save"),
+    ED_RS("fileDontSave", fs[ED_FS_DONT_SAVE], "Don't Save"),
+    ED_RS("fileAskReplace", fs[ED_FS_ASK_REPLACE],
+       "%s is there already.\nReplace it?"),
+    ED_RS("fileLongName", fs[ED_FS_LONG_NAME],
+       "The name %s is too long.\nThis file system takes names of %s "
+       "characters at most."),
+    ED_RS("fileCantOpen", fs[ED_FS_CANT_OPEN], "Cannot open the model.\n%s"),
+    ED_RS("fileCantSave", fs[ED_FS_CANT_SAVE], "Cannot save.\n%s"),
+    ED_RS("fileSkipped", fs[ED_FS_SKIPPED],
+       "%s has %s lines this EtchDown does not know:\na newer EtchDown made "
+       "it.  If you save it, those lines are lost."),
+    ED_RS("fileNothing", fs[ED_FS_NOTHING],
+       "Nothing to export: the model has no faces."),
+    ED_RS("fileSaved", fs[ED_FS_SAVED], "Saved %s."),
+    ED_RS("fileOpened", fs[ED_FS_OPENED], "Opened %s."),
+    ED_RS("fileExported", fs[ED_FS_EXPORTED], "Exported %s: %s triangles."),
+    ED_RS("fileClosed", fs[ED_FS_CLOSED],
+       "The print check found no problems."),
+    ED_RS("printProblems", fs[ED_FS_PC_ASK],
+       "The print check found problems:\n\n%s\n"
+       "A slicer may print this wrong, or not at all."),
+    ED_RS("printAnyway", fs[ED_FS_PC_ANYWAY], "Export Anyway"),
+    ED_RS("printOpen", fs[ED_FS_PC_KIND + ED_PC_OPEN],
+       "Open edges (not watertight): %s"),
+    ED_RS("printNonManifold", fs[ED_FS_PC_KIND + ED_PC_NONMAN],
+       "Non-manifold edges (on 3 or more faces): %s"),
+    ED_RS("printFlipped", fs[ED_FS_PC_KIND + ED_PC_FLIP],
+       "Flipped faces: %s"),
+    ED_RS("printInsideOut", fs[ED_FS_PC_KIND + ED_PC_INOUT],
+       "Shapes inside out: %s"),
+    ED_RS("printNested", fs[ED_FS_PC_KIND + ED_PC_NESTED],
+       "Internal shells (a shape inside a shape): %s"),
+    ED_RS("printInterior", fs[ED_FS_PC_KIND + ED_PC_INTERIOR],
+       "Interior faces: %s"),
+    ED_RS("printCrossing", fs[ED_FS_PC_KIND + ED_PC_CROSS],
+       "Intersecting shells (shapes that overlap): %s"),
+    ED_RS("printDupVertices", fs[ED_FS_PC_KIND + ED_PC_DUPV],
+       "Duplicate vertices: %s"),
+    ED_RS("printDupFaces", fs[ED_FS_PC_KIND + ED_PC_DUPF],
+       "Duplicate faces: %s"),
+    ED_RS("titleOpen", fs[ED_FS_T_OPEN], "Open"),
+    ED_RS("titleSaveAs", fs[ED_FS_T_SAVE], "Save As"),
+    ED_RS("titleExportStl", fs[ED_FS_T_STL], "Export STL"),
+    ED_RS("titleExportObj", fs[ED_FS_T_OBJ], "Export OBJ"),
+    ED_RS("titleExport3mf", fs[ED_FS_T_3MF], "Export 3MF"),
+    ED_RS("titleImportStl", fs[ED_FS_T_IMPORT], "Import STL"),
+    ED_RS("fileCantImport", fs[ED_FS_CANT_IMPORT], "Cannot import.\n%s"),
+    ED_RS("fileNoTriangles", fs[ED_FS_NO_TRIS],
+       "The file has no triangles that can be used."),
+    ED_RS("fileImported", fs[ED_FS_IMPORTED],
+       "Imported %s: %s triangles, %s faces, as a group."),
+    ED_RS("objUnits", obj_units, "m"),
+    ED_RS("objUpAxis", obj_up, "y"),
+    ED_RS("stlFormat", stl_format, "binary"),
+    ED_RS("density", density, "1.24"),
+    ED_RS("densityName", density_name, "PLA"),
+    ED_RS("printerBed", bed, "220 x 220 x 250"),
+    ED_RS("printers", printers,
+       "Generic: 220 x 220 x 250; Prusa MK4: 250 x 210 x 220; "
+       "Prusa MINI: 180 x 180 x 180; Prusa XL: 360 x 360 x 360; "
+       "Bambu Lab X1, P1: 256 x 256 x 256; Bambu Lab A1: 256 x 256 x 256; "
+       "Bambu Lab A1 mini: 180 x 180 x 180; "
+       "Creality Ender-3: 220 x 220 x 250"),
+    ED_RS("printerItem", printer_item, "%s  (%s x %s x %s mm)"),
+    ED_RS("materialLibrary", mat_lib,
+       "White FFFFFF, Light Grey C0C0C0, Grey 808080, Charcoal 404040, "
+       "Black 202020, Sand E6D2A0, Tan D2B48C, Wood B4823C, "
+       "Red C83232, Brick A04030, Orange E8892B, Yellow F0D040, "
+       "Olive 808040, Lime 8CC83C, Green 3C9650, Teal 2E9C9C, "
+       "Cyan 50C8E6, Sky 78B4E6, Blue 3C64C8, Navy 283C78, "
+       "Purple 7848A8, Magenta C850A0, Pink E890B8, Brown 8C5A32"),
+    /* version, build date, compiler, build target, system, display,
+       rendering */
+    ED_RS("aboutText", about_text,
+       "EtchDown %s\n\n"
+       "Built %s with %s for %s.\n"
+       "System: %s.\n"
+       "Display: %s.\n"
+       "Rendering: %s."),
+    /* X server vendor, release, depth, visual class, own or shared */
+    ED_RS("aboutDisplay", about_disp, "%s %d, %d-bit %s, %s colormap"),
+    ED_RS("aboutCmapOwn", about_cmap[0], "own"),
+    ED_RS("aboutCmapShared", about_cmap[1], "shared"),
+    /* MIT-SHM or XPutImage: how shaded images go to the server */
+    ED_RS("aboutSoft", about_soft, "software: X lines, CPU shading, %s"),
+    { "showBed", "ShowBed", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, show_bed), XtRImmediate, (XtPointer)True },
+    { "showScaleFigure", "ShowScaleFigure", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, show_figure), XtRImmediate, (XtPointer)True },
+    { "autosaveMinutes", "AutosaveMinutes", XtRInt, sizeof(int),
+      XtOffsetOf(ed_res, autosave_min), XtRString, "5" },
+    ED_RS("fileRecover", fs[ED_FS_RECOVER],
+       "EtchDown stopped before the changes to %s were saved.\n"
+       "Recover them (autosaved %s)?"),
+    ED_RS("fileRecoverYes", fs[ED_FS_RECOVER_YES], "Recover"),
+    ED_RS("fileRecoverNo", fs[ED_FS_RECOVER_NO], "Discard"),
+    ED_RS("fileRecovered", fs[ED_FS_RECOVERED],
+       "Recovered %s.  Save it to keep it."),
+    ED_RS("fileAutosaveFailed", fs[ED_FS_AS_FAIL], "Autosave failed: %s"),
+    ED_RS("fileNothingSel", fs[ED_FS_NOTHING_SEL],
+       "Nothing to export: the selection has no faces."),
+    ED_RS("wordOrbit", w_orbit, "Orbit"),
+    ED_RS("wordPan", w_pan, "Pan"),
+    ED_RS("wordZoom", w_zoom, "Zoom"),
+    ED_RS("wordSpin", w_spin, "Spin"),
+    ED_RS("wordView", w_view, "View"),
+    ED_RS("wordFrame", w_frame, "a frame"),
+    ED_RS("wordEdges", w_edges, "edges")
+};
+
+static int unit_of(const char *s)
+{
+    static const char *const names[] = { "mm", "cm", "m", "in", "ft" };
+    int i;
+
+    for (i = 0; s != NULL && i < 5; i++)
+        if (ed_strcasecmp(s, names[i]) == 0)
+            return i;
+    return -1;
+}
+
+void ed_app_quit_cb(Widget w, XtPointer client, XtPointer call)
+{
+    ed_app *a = (ed_app *)client;
+
+    ED_UNUSED(w);
+    ED_UNUSED(call);
+    if (ed_file_keep(a))
+        a->quit = 1;
+}
+
+/* XtAppNextEvent() returns only for an X event, so a quit from a timer
+   sends the shell a harmless ClientMessage to end the wait. */
+void ed_app_quit(ed_app *a)
+{
+    XEvent ev;
+
+    a->quit = 1;
+    memset(&ev, 0, sizeof ev);
+    ev.xclient.type = ClientMessage;
+    ev.xclient.window = XtWindow(a->top);
+    ev.xclient.message_type = XA_STRING;
+    ev.xclient.format = 8;
+    XSendEvent(a->dpy, XtWindow(a->top), False, NoEventMask, &ev);
+    XFlush(a->dpy);
+}
+
+int ed_app_init(ed_app *a, int *argc, char **argv)
+{
+    Atom wm_delete;
+    Arg args[2];
+    int n;
+
+    a->top = XtAppInitialize(&a->ctx, "EtchDown", NULL, 0, argc, argv,
+                             fallback, NULL, 0);
+    a->dpy = XtDisplay(a->top);
+    a->scr = DefaultScreen(a->dpy);
+    XtGetApplicationResources(a->top, (XtPointer)&a->res, resources,
+                              XtNumber(resources), NULL, 0);
+    if (a->res.orbit_button < 1 || a->res.orbit_button > 5)
+        a->res.orbit_button = 2;
+
+    ed_md_init(&a->model);
+    ed_md_init(&a->clip);
+    ed_md_init(&a->place);
+    a->model.checks = a->checks ? 2 : 1;
+    a->face_style = ED_STYLE_SHADED;
+    if (a->res.face_style != NULL) {
+        if (strcmp(a->res.face_style, "wireframe") == 0)
+            a->face_style = ED_STYLE_WIRE;
+        else if (strcmp(a->res.face_style, "hiddenLine") == 0)
+            a->face_style = ED_STYLE_HIDDEN;
+        else if (strcmp(a->res.face_style, "monochrome") == 0)
+            a->face_style = ED_STYLE_MONO;
+    }
+    n = unit_of(a->units != NULL ? a->units : a->res.units);
+    a->model.units = n >= 0 ? n : ED_UNIT_MM;
+    a->model.prec = a->res.prec >= 0 && a->res.prec <= 6 ? a->res.prec : 1;
+    ed_info_density(a->res.density != NULL ? atof(a->res.density) : 0.0,
+                    a->res.density_name);
+    a->bed = ed_v3_make(0.0, 0.0, 0.0);
+    if (a->res.bed == NULL ||
+        sscanf(a->res.bed, "%lf x %lf x %lf", &a->bed.x, &a->bed.y,
+               &a->bed.z) != 3 || !(a->bed.x > 0.0 && a->bed.y > 0.0 &&
+                                    a->bed.z > 0.0))
+        a->bed = ed_v3_make(0.0, 0.0, 0.0);
+
+    ed_vis_choose(a->dpy, a->scr, a->visual_req, &a->vis);
+    if (a->vis.is_default)
+        a->cmap = DefaultColormap(a->dpy, a->scr);
+    else
+        a->cmap = XCreateColormap(a->dpy, RootWindow(a->dpy, a->scr),
+                                  a->vis.visual, AllocNone);
+    if (a->verbose)
+        fprintf(stderr, "etchdown: viewport visual 0x%lx %s %d-bit, %s\n",
+                (unsigned long)a->vis.id, ed_vis_class_name(a->vis.cls),
+                a->vis.depth, a->vis.why);
+
+    /* Window-manager close button quits cleanly. */
+    n = 0;
+    XtSetArg(args[n], XmNdeleteResponse, XmDO_NOTHING); n++;
+    XtSetValues(a->top, args, n);
+    wm_delete = XInternAtom(a->dpy, "WM_DELETE_WINDOW", False);
+    XmAddWMProtocolCallback(a->top, wm_delete, ed_app_quit_cb, (XtPointer)a);
+
+    ed_mainwin_create(a);
+    XtRealizeWidget(a->top);
+    a->vp = ed_vp_create(a);
+    ed_printer_model(a);
+    a->saved = ed_un_state(&a->model.un);
+    ed_menus_refresh(a);
+    /* typing goes to the Measurements box (ARCHITECTURE 8.3) */
+    XmProcessTraversal(a->vcb, XmTRAVERSE_CURRENT);
+    if (a->fps_secs > 0.0)
+        ed_vp_fps_test(a->vp, a->fps_secs);
+    return 1;
+}
+
+/*
+ * The viewport is a plain X window (it may use a non-default visual, which
+ * Motif 1.2 widgets can't), so its events are routed here by hand.
+ * XtAppNextEvent still runs Xt timers and inputs while it waits.
+ */
+void ed_app_run(ed_app *a)
+{
+    XEvent ev;
+    int swallow = 0;
+
+    while (!a->quit) {
+        XtAppNextEvent(a->ctx, &ev);
+        if (a->vp != NULL && ed_vp_owns(a->vp, ev.xany.window)) {
+            if (ev.type == ButtonPress && ed_ctx_menu_close(a)) {
+                swallow = 1;    /* and its release */
+                continue;
+            }
+            if (ev.type == ButtonRelease && swallow) {
+                swallow = 0;
+                continue;
+            }
+            ed_vp_event(a->vp, &ev);
+        } else {
+            XtDispatchEvent(&ev);
+        }
+    }
+}
+
+void ed_app_close(ed_app *a)
+{
+    ed_autosave_end(a);
+    if (a->vp != NULL)
+        ed_vp_destroy(a->vp);
+    a->vp = NULL;
+    ed_md_free(&a->model);
+    ed_md_free(&a->clip);
+    ed_md_free(&a->place);
+    if (!a->vis.is_default)
+        XFreeColormap(a->dpy, a->cmap);
+    XtDestroyApplicationContext(a->ctx);
+}
+
+/* A label's string for text, cut at a word and ended with "..." when
+   it is wider than the label: a status line must not run into the
+   Measurements box. */
+static XmString fit(Widget w, const char *text)
+{
+    XmString s = XmStringCreateLocalized((char *)text);
+    XmFontList fl = NULL;
+    Dimension wd = 0, mw = 0, ml = 0;
+    Arg args[4];
+    char buf[512];
+    size_t l;
+
+    XtSetArg(args[0], XmNfontList, &fl);
+    XtSetArg(args[1], XmNwidth, &wd);
+    XtSetArg(args[2], XmNmarginWidth, &mw);
+    XtSetArg(args[3], XmNmarginLeft, &ml);
+    XtGetValues(w, args, 4);
+    if (fl == NULL || wd <= 2 * mw + ml + 8 ||
+        XmStringWidth(fl, s) <= (Dimension)(wd - 2 * mw - ml))
+        return s;
+    ed_strlcpy(buf, text, sizeof buf);
+    for (l = strlen(buf); l > 0;) {
+        while (l > 0 && buf[l - 1] != ' ')
+            l--;
+        while (l > 0 && strchr(" .,;:", buf[l - 1]) != NULL)
+            l--;
+        if (l == 0)
+            break;
+        ed_strlcpy(buf + l, "...", sizeof buf - l);
+        XmStringFree(s);
+        s = XmStringCreateLocalized(buf);
+        if (XmStringWidth(fl, s) <= (Dimension)(wd - 2 * mw - ml))
+            break;
+    }
+    return s;
+}
+
+/* The hint, after the breadcrumb when a group is open (UX_SPEC 9.2). */
+void ed_app_hint(ed_app *a, const char *text)
+{
+    XmString s;
+    Arg args[1];
+    char buf[512];
+    size_t l;
+
+    if (a->hint == NULL)
+        return;
+    ed_md_path_text(&a->model, a->res.path_model, a->res.path_group,
+                    a->res.path_sep, buf, sizeof buf);
+    if (buf[0] != '\0') {
+        l = strlen(buf);
+        ed_strlcpy(buf + l, "    ", sizeof buf - l);
+        l = strlen(buf);
+        ed_strlcpy(buf + l, text, sizeof buf - l);
+        text = buf;
+    }
+    s = fit(a->hint, text);
+    XtSetArg(args[0], XmNlabelString, s);
+    XtSetValues(a->hint, args, 1);
+    XmStringFree(s);
+}

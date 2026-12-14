@@ -1,0 +1,39 @@
+# Offset: a face's loop inward, re-entry, outward, a circle stays one.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+extents
+tool offset
+click @20,10,10
+move @20,8,10
+type 2
+expect counts 12 16 7
+expect valid
+type 3
+expect counts 12 16 7
+tool select
+select none
+click @3,10,10
+expect info Length: 14.0mm
+tool offset
+click @38,18,0
+move @45,10,0
+type 5
+expect counts 16 20 8
+expect valid
+tool circle
+click @20,10,10
+type 4
+tool offset
+click @20,10,10
+move @20,11,10
+type 1
+expect valid
+tool select
+select none
+click @23,10,10
+expect info radius 3.0mm

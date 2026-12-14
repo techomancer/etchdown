@@ -1,0 +1,50 @@
+# EtchDown top-level Makefile.
+#
+#   make hpux9      build on HP-UX 9 with gcc
+#   make hpux10     HP-UX 10.20 and 11.x, gcc
+#   make aix3       AIX 3.2, gcc 2.x
+#   make aix4       AIX 4.x and 5.x, gcc
+#   make irix3      IRIX 3.3, gcc: no X11 there, so the tests only
+#   make irix4      IRIX 4.0.x, SGI cc, Motif 1.1
+#   make irix5      IRIX 5.x, SGI cc
+#   make irix6      IRIX 6.x, MIPSpro cc
+#   make osf1       OSF/1, Digital UNIX, Tru64 (Alpha), DEC cc
+#   make sunos4     SunOS 4.1, gcc: no Motif there, so the tests only
+#   make linux      build on the Linux dev host
+#   make darwin     macOS dev host: no X, only edtest, edfuzz, eddrive
+#   make test       build and run the unit tests (after a platform build)
+#   make clean
+#
+# Portable make only (ARCHITECTURE section 13): suffix rules, explicit
+# object lists, no GNU extensions.  A platform target glues
+# config/<platform>.mk in front of config/rules.mk into build.mk and runs
+# make on that, so not even "include" is needed.
+
+SHELL = /bin/sh
+
+all:
+	@echo "usage: make <platform>"
+	@echo "       platforms: hpux9 hpux10 aix3 aix4 irix4 irix5 irix6"
+	@echo "                  osf1 irix3 sunos4 linux darwin"
+	@echo "       make test          (after a platform build)"
+	@echo "       make clean"
+
+hpux9 hpux10 aix3 aix4 irix4 irix5 irix6 osf1 linux:
+	cat config/$@.mk config/rules.mk > build.mk
+	$(MAKE) -f build.mk all
+
+irix3 sunos4 darwin:
+	cat config/$@.mk config/rules.mk > build.mk
+	$(MAKE) -f build.mk headless
+
+solaris2:
+	@echo "$@: not ported yet (PLAN.md, port wave after Phase 3)"
+	@exit 1
+
+test:
+	@if [ ! -f build.mk ]; then echo "build a platform first: make hpux9"; exit 1; fi
+	$(MAKE) -f build.mk test
+
+clean:
+	$(MAKE) -f config/rules.mk clean
+	rm -f build.mk

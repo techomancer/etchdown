@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "left": original art, made by tools/mkicons.py */
+static const char *const left_xpm[] = {
+"24 24 3 1",
+"  c None",
+"b c #0000CC",
+"k c #000000",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kb          kk ",
+"        kbb         k k ",
+"       kbbk        k  k ",
+"      kbbbk       k   k ",
+"     kbbbbb      k    k ",
+"    kbbbbbb     k     k ",
+"   kkkkkkkkkkkkk      k ",
+"   kbbbbbbk    k      k ",
+"   kbbbbbbb    k      k ",
+"   kbbbbbbb    k      k ",
+"   kbbbbbbk    k      k ",
+"   kbbbbbbkk  kk  kk  k ",
+"   kbbbbbk     k     k  ",
+"   kbbbbb      k    k   ",
+"   kbbbb       k   k    ",
+"   kbbk        k  k     ",
+"   kbk         k k      ",
+"   kb          kk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

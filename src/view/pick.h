@@ -1,0 +1,68 @@
+/*
+ * pick.h - which model entity is under the cursor (ARCHITECTURE 6.2).
+ * CPU-side and backend-independent: edges in screen space against the
+ * pick aperture, faces by a ray from the eye.  No X here.
+ */
+#ifndef ED_PICK_H
+#define ED_PICK_H
+
+#include "view/camera.h"
+#include "geom/brep.h"
+
+enum { ED_HIT_NONE, ED_HIT_EDGE, ED_HIT_FACE, ED_HIT_INST, ED_HIT_GUIDE };
+
+typedef struct {
+    int    kind;        /* ED_HIT_* */
+    ed_h   h;
+    ed_v3  p;           /* the picked point on it */
+    double t;           /* distance along the ray, for faces */
+} ed_hit;
+
+#define ED_PICK_HIDDEN 1        /* hidden and soft edges count too */
+
+int  ed_pick_edge(const ed_camera *c, ed_eset *s, double sx, double sy,
+                  double ap, int flags, ed_hit *h);
+int  ed_pick_face(const ed_camera *c, ed_eset *s, double sx, double sy,
+                  ed_hit *h);
+/* An edge within the aperture, else the nearest face under the cursor. */
+int  ed_pick(const ed_camera *c, ed_eset *s, double sx, double sy,
+             double ap, int flags, ed_hit *h);
+
+/* A group (instance) of s under the cursor: its geometry, or its
+   groups', hit by an edge within the aperture (h->t = 0) or by a face
+   (h->t: the distance from c's eye).  sets: the model's sets. */
+int  ed_pick_inst(const ed_camera *c, ed_eset *s, ed_eset *const *sets,
+                  int nsets, double sx, double sy, double ap, ed_hit *h);
+
+/* A guide line or point of s within the aperture (the nearest). */
+int  ed_pick_guide(const ed_camera *c, ed_eset *s, double sx, double sy,
+                   double ap, ed_hit *h);
+
+/* Loose geometry or a group, whichever is in front (edges first, then
+   guides). */
+int  ed_pick_any(const ed_camera *c, ed_eset *s, ed_eset *const *sets,
+                 int nsets, double sx, double sy, double ap, int flags,
+                 ed_hit *h);
+
+/* The 8 corners of the box around set s's vertices (and its groups'),
+   mapped by M.  Returns 0 if s is empty. */
+int  ed_set_box(ed_eset *s, ed_eset *const *sets, int nsets,
+                const ed_m4 *M, ed_v3 *corners);
+/* The box around set s's vertices (and its groups') after M, along the
+   axes M maps to: tight there, where ed_set_box's corners need not be.
+   Grows *lo, *hi (set them first if *any); returns *any, 0 while the
+   box is still empty. */
+int  ed_set_mbox(ed_eset *s, ed_eset *const *sets, int nsets,
+                 const ed_m4 *M, ed_v3 *lo, ed_v3 *hi, int *any);
+
+/* Is p (on f's plane) inside face f? */
+int  ed_face_has(ed_eset *s, ed_h f, ed_v3 p);
+
+/* Rectangle selection (UX_SPEC 5): entities fully inside it (window),
+   or touching it (crossing).  fn gets kind 0 for edges, 1 for faces. */
+typedef void (*ed_pick_fn)(void *ctx, int kind, ed_h h);
+void ed_pick_rect(const ed_camera *c, ed_eset *s, double x0, double y0,
+                  double x1, double y1, int crossing, int flags,
+                  ed_pick_fn fn, void *ctx);
+
+#endif

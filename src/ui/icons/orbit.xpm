@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "orbit": original art, made by tools/mkicons.py */
+static const char *const orbit_xpm[] = {
+"24 24 4 1",
+"  c None",
+"b c #0000CC",
+"c c #A8C8E8",
+"k c #000000",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"          kkkkk       b ",
+"       bbkkccckkbb   bbb",
+"    bbbbkccccccckbbbbbbb",
+"   bb  kkccccccckk  bbbb",
+"  bb   kccccccccck  bbbb",
+"  b    kccccccccck bbbbb",
+"  bb   kccccccccck   bb ",
+"   bb  kkccccccckk  bb  ",
+"    bbbbkccccccckbbbb   ",
+"     bbbbbbbbbbbbbbb    ",
+"        bbbbbbbbb       ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        ",
+"                        "
+};

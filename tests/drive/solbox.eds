@@ -1,0 +1,40 @@
+# Solid Tools on two boxes, half over: each operation by command
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+extents
+tool select
+select all
+group
+tool move
+click @0,0,0 ctrl
+move @20,0,0 ctrl
+type 20
+expect groups 2
+select all
+solid union
+expect groups 1
+expect info Volume: 12000.0 mm
+expect print none
+undo
+select all
+solid intersect
+expect info Volume: 4000.0 mm
+undo
+select all
+solid subtract
+expect groups 1
+expect info Volume: 4000.0 mm
+undo
+select all
+solid trim
+expect groups 2
+undo
+select all
+solid split
+expect groups 3
+expect valid

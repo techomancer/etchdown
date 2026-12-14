@@ -1,0 +1,25 @@
+! EtchDown app-defaults: optional overrides.
+!
+! Every default is compiled into etchdown as fallback resources (see
+! src/ui/app.c), so this file is not needed to run.  Put local changes
+! here and point XAPPLRESDIR at this directory, e.g.
+!
+!   XAPPLRESDIR=/usr/local/etchdown/app-defaults/; export XAPPLRESDIR
+!
+! Examples:
+!
+! EtchDown*viewport.width:  1024
+! EtchDown*viewport.height: 700
+! EtchDown*fontList: -adobe-helvetica-medium-r-normal--12-*-*-*-*-*-iso8859-1
+!
+! The orbit button: 2 (middle, the default) or 3 for a 2-button mouse.
+! Alt+left also orbits.
+! EtchDown.orbitButton: 3
+!
+! Status bar texts:
+! EtchDown.hintIdle: Drag: orbit.  Shift+drag: pan.  Ctrl+drag: zoom.
+!
+! Display units (mm cm m in ft) and decimals; -units on the command line
+! wins:
+! EtchDown.units: in
+! EtchDown.precision: 2

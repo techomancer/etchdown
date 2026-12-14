@@ -1,0 +1,77 @@
+/*
+ * msnap.h - a snapshot of the model for drawing (ARCHITECTURE 7.1):
+ * the visible edges as a wireframe mesh whose parts are the connected
+ * pieces (for navigation LOD), the selected edges, the selected faces as
+ * polygons, and hidden or soft edges when View > Hidden Geometry is on.
+ * Rebuilt when the model or the selection changes.  No X here.
+ */
+#ifndef ED_MSNAP_H
+#define ED_MSNAP_H
+
+#include "doc/model.h"
+#include "render/backend.h"
+#include "render/wmesh.h"
+#include "render/scene.h"
+
+typedef struct {
+    ed_wmesh  mesh;
+    int      *vmap;             /* vertex handle -> index in mesh.v */
+    int       capvm;
+    int      *sel, nsel, capsel;        /* selected edges: index pairs */
+    int      *hid, nhid, caphid;        /* hidden and soft edges */
+    int      *dim, ndim, capdim;        /* outside the editing context */
+    int      *pidx, npidx, cappidx;     /* selected faces */
+    int      *plen, nplen, capplen;
+    int      *pnl, npnl, cappnl;
+    /* the active set's guides: lines as long dashed segments (own
+       vertices, so Zoom Extents ignores them), points for markers */
+    ed_v3    *gv;
+    int       ngv, capgv;
+    int      *gl, ngl, capgl;           /* guide lines: index pairs */
+    int      *gs, ngs, capgs;           /* selected guide lines */
+    ed_v3    *gp;                       /* guide points */
+    ed_u8    *gpsel;
+    int       ngp, capgp;
+    /* soft edges between two faces: drawn where they are on the
+       outline from the eye (profiles); per candidate two mesh vertex
+       indices, the two faces' world normals and a class (0 normal,
+       1 outside the context, 2 selected) */
+    int      *pe;
+    ed_v3    *pn;
+    ed_u8    *pc;
+    int       npe, cappe;
+    int      *po[3], npo[3], cappo[3];  /* this view's profiles */
+    /* every face, for Hidden Line and Shaded: loops by mesh vertex
+       index, as faces, with each face's class (ED_FC_*) */
+    int      *aidx, naidx, capaidx;
+    int      *alen, nalen, capalen;
+    int      *anl, nanl, capanl;
+    unsigned char *acls;
+    double   *apl;                      /* each face's plane, world */
+    unsigned long *argb;                /* ... its front and back colors */
+    double   *anrm;                     /* per aidx entry: the corner's
+                                           normal (smooth faces) */
+    int       capanrm;
+    int       capacls;
+    int      *ef, nef, capef;           /* per mesh edge its two faces in
+                                           that batch (ed_lbatch.ef) */
+    ed_lbatch selb, hidb, dimb, guib, gselb, profb[3];
+    ed_pbatch faces;            /* selected faces (and the tool's) */
+    ed_pbatch allf;             /* all faces */
+} ed_msnap;
+
+void ed_ms_init(ed_msnap *ms);
+void ed_ms_free(ed_msnap *ms);
+/* hface (0: none) is drawn like a selected face: the tool's hover. */
+void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface);
+/* The profiles for camera c: call before each ed_scn_build. */
+void ed_ms_profile(ed_msnap *ms, const ed_camera *c);
+/* Hand the snapshot to a scene: its mesh, and the batches drawn over it
+   (outside the editing context dimmed, guides, selected, hidden). */
+void ed_ms_attach(ed_msnap *ms, ed_scene *scn, int show_hidden);
+/* Markers for the guide points (crosses), as overlay items: at most max.
+   Returns how many. */
+int  ed_ms_marks(const ed_msnap *ms, const ed_camera *c, ed_oitem *ov,
+                 int max);
+
+#endif

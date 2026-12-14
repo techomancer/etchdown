@@ -1,0 +1,43 @@
+# Inference v2: midpoint, memory, perpendicular (anchor edge), down-arrow
+# lock, parallel (remembered edge), From Point, center.
+view top
+tool line
+click @0,0,0
+type [30,10,0]
+esc
+move @15,5,0
+expect tip Midpoint
+move @10,3.333,0
+expect tip On Edge
+rest
+click @30,10,0
+move @33,1,0
+expect tip Perpendicular to Edge
+key down
+move @36,-2,0
+expect tip On Line
+type 10
+esc
+click @0,20,0
+move @30,30,0
+expect tip Parallel to Edge
+type 15
+esc
+expect counts 5 3 0
+expect valid
+# From Point: in line with two remembered points
+move @30,10,0
+expect tip Endpoint
+rest
+move @0,20,0
+expect tip Endpoint
+rest
+move @30,20,0
+expect tip From Point
+# a circle's center
+tool circle
+click @60,0,0
+type 5
+tool line
+move @60,0,0
+expect tip Center

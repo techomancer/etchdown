@@ -1,0 +1,42 @@
+# STL import (ARCHITECTURE 9.2): a box and a pushed circle exported,
+# File > New, imported back: one group, a solid of 32 faces.
+view iso
+tool rect
+click @0,0,0
+type 20,20
+tool push
+click @10,10,0
+type 20
+tool circle
+click @60,10,0
+type 10
+tool push
+click @60,10,0
+type 10
+expect counts 56 84 32
+export stl etdimp.stl
+export stla etdimp2.stl
+new
+import etdimp.stl
+expect refused 0
+expect groups 1
+expect sel 1
+expect info Solid Group
+undo
+expect groups 0
+import etdimp2.stl
+expect groups 1
+enter
+expect counts 56 84 32
+expect valid
+leave
+import etdimp.stl raw
+expect groups 2
+# not an STL
+export obj etdimp.obj
+import etdimp.obj
+expect refused 1
+expect groups 2
+remove etdimp.stl
+remove etdimp2.stl
+remove etdimp.obj

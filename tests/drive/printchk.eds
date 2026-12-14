@@ -1,0 +1,68 @@
+# The print check at export (UX_SPEC 12.5).  A box is good.  An erased
+# face is a hole.  A face turned over is flipped.  A Ctrl push leaves an
+# interior face.  A copy that overlaps the box crosses it.  A copy on
+# top touches it: as one STL the faces where they touch are interior
+# faces, as 3MF it is good.  The STL files are for outside checkers.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+expect counts 8 12 6
+extents
+expect print none
+expect print3mf none
+export stl etdpc1.stl
+# the top erased: a hole of 4 edges
+tool select
+click @20,10,10
+erase
+expect print open 4
+export stl etdpc2.stl
+undo
+expect print none
+# the front turned over
+click @20,0,5
+reverse
+expect print flipped 1
+export stl etdpc3.stl
+undo
+expect print none
+# Ctrl pushes the top down: the top stays, a wall inside
+tool push
+click @20,10,10 ctrl
+move @20,10,9 ctrl
+type 4
+expect counts 12 20 11
+expect print interior 1
+export stl etdpc4.stl
+undo
+expect counts 8 12 6
+# grouped, and a copy 20 mm along red: they overlap
+tool select
+select all
+group
+expect groups 1
+tool move
+click @0,0,0 ctrl
+move @20,0,0 ctrl
+type 20
+expect groups 2
+expect print crossing 2
+export stl etdpc5.stl
+undo
+expect groups 1
+# a copy 10 mm up: on top, touching
+tool select
+select all
+tool move
+click @0,0,0 ctrl
+move @0,0,5 ctrl
+type 10
+expect groups 2
+expect print interior 2
+expect print3mf none
+export stl etdpc6.stl
+expect valid

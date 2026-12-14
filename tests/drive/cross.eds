@@ -1,0 +1,57 @@
+# Crossings.  A line in a group crosses the model's rectangle: hovering
+# where they cross gives Intersection, exactly on the edge.  From a
+# point, the axis line that crosses a hovered edge snaps to the
+# crossing (On Edge, drawn on the axis).  Exact points come from the
+# origin and typed values (a click lands on a pixel).
+size 800 600
+view top
+ortho 1
+zoom 0.3
+tool line
+click @0,0,0
+type <15,-10,0>
+type <0,40,0>
+esc
+select all
+group
+expect groups 1
+tool rect
+click @0,0,0
+type 40,20
+move @15,30,0
+expect tip Endpoint
+click @15,30,0
+type 40,20
+expect counts 8 8 2
+view iso
+ortho 0
+extents
+tool line
+move @15.15,0.1,0
+expect tip Intersection
+click @15.15,0.1,0
+click @25,-8,0
+esc
+expect vertex 15,0,0
+expect counts 10 10 2
+# the green axis from the top edge's midpoint (20,20,0) crosses the
+# other rectangle's bottom edge at (20,30,0)
+move @20,20,0
+expect tip Midpoint
+click @20,20,0
+move @20.15,30,0
+expect tip On Edge
+click @20.15,30,0
+esc
+expect vertex 20,30,0
+expect counts 12 13 2
+# locked to green from there: the nearest point on the far rectangle's
+# top edge
+click @20,30,0
+key left
+move @22,50,0
+click @22,50,0
+esc
+expect vertex 20,50,0
+expect counts 13 15 3
+expect valid

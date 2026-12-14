@@ -1,0 +1,117 @@
+/*
+ * main.c - EtchDown entry point and command line.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "port/ed_port.h"
+#include "ui/app.h"
+#include "ui/probe.h"
+#include "render/testscn.h"
+
+static void usage(void)
+{
+    /* two strings: C89 compilers need only take 509 characters */
+    printf("usage: etchdown [options] [X toolkit options] [model.etd]\n"
+           "  -scene <name>   test scene: cube, stairs or stress\n"
+           "  -units <u>      display units: mm cm m in ft\n"
+           "  -validate       check the whole model after every change\n"
+           "  -spin           start with the scene spinning\n"
+           "  -fps <secs>     spin, print the frame rate after secs, quit\n");
+    printf("  -mono           draw in black and white only\n");
+    printf("  -probe          report display, visuals, extensions, input\n"
+           "  -visual <id>    viewport visual: \"default\" or an id (0x23)\n"
+           "  -v              verbose: print the visual and the scene\n"
+           "  -version        print the version\n"
+           "X toolkit options such as -display, -geometry and -xrm work.\n");
+}
+
+int main(int argc, char **argv)
+{
+    ed_app app;
+    const char *display_name = NULL;
+    int i, j, probe = 0;
+
+    memset(&app, 0, sizeof app);
+
+    /* Take out EtchDown's own options; Xt parses what is left. */
+    for (i = 1, j = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-probe") == 0) {
+            probe = 1;
+        } else if (strcmp(argv[i], "-visual") == 0 && i + 1 < argc) {
+            app.visual_req = argv[++i];
+        } else if (strcmp(argv[i], "-scene") == 0 && i + 1 < argc) {
+            app.scene = argv[++i];
+        } else if (strcmp(argv[i], "-spin") == 0) {
+            app.spin = 1;
+        } else if (strcmp(argv[i], "-nospin") == 0) {
+            app.spin = 0;               /* the default since Phase 1 */
+        } else if (strcmp(argv[i], "-fps") == 0 && i + 1 < argc) {
+            app.fps_secs = atof(argv[++i]);
+            if (app.fps_secs <= 0.0)
+                app.fps_secs = 5.0;
+        } else if (strcmp(argv[i], "-mono") == 0) {
+            app.mono = 1;
+        } else if (strcmp(argv[i], "-units") == 0 && i + 1 < argc) {
+            app.units = argv[++i];
+        } else if (strcmp(argv[i], "-validate") == 0) {
+            app.checks = 1;
+        } else if (strcmp(argv[i], "-v") == 0) {
+            app.verbose = 1;
+        } else if (strcmp(argv[i], "-version") == 0) {
+            printf("etchdown %s\n", ED_VERSION);
+            return 0;
+        } else if (strcmp(argv[i], "-help") == 0 ||
+                   strcmp(argv[i], "-h") == 0) {
+            usage();
+            return 0;
+        } else {
+            if (strcmp(argv[i], "-display") == 0 && i + 1 < argc)
+                display_name = argv[i + 1];
+            argv[j++] = argv[i];
+        }
+    }
+    argv[j] = NULL;
+    argc = j;
+
+    if (probe)
+        return ed_probe(display_name, app.visual_req);
+    if (app.scene != NULL) {
+        for (i = 0; ed_ts_names[i] != NULL; i++)
+            if (ed_strcasecmp(app.scene, ed_ts_names[i]) == 0)
+                break;
+        if (ed_ts_names[i] == NULL) {
+            ed_warn("unknown scene %s (cube, stairs or stress)", app.scene);
+            return 1;
+        }
+    }
+
+    if (!ed_app_init(&app, &argc, argv))
+        return 1;
+    if (argc > 1 && argv[1][0] != '-') {
+        app.open = argv[1];     /* etchdown bracket.etd */
+        argv[1] = argv[--argc];
+    }
+    if (argc > 1) {
+        /* Xt took its own options out; what is left is not ours either. */
+        ed_warn("unknown option %s (try -help)", argv[1]);
+        ed_app_close(&app);
+        return 1;
+    }
+    /* work a crash left comes first (not in the timing runs, which
+       must not wait for an answer); else the file named */
+    if (app.fps_secs <= 0.0 && ed_file_recover(&app)) {
+        app.open = NULL;
+    } else if (app.open != NULL) {
+        /* a new name starts an empty model by that name, as vi does */
+        if (ed_file_exists(app.open))
+            ed_file_open_path(&app, app.open);
+        else
+            ed_strlcpy(app.path, app.open, sizeof app.path);
+    }
+    ed_menus_refresh(&app);
+    ed_autosave_start(&app);
+    ed_app_run(&app);
+    ed_app_close(&app);
+    return 0;
+}

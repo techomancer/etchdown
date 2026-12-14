@@ -1,0 +1,24 @@
+# build products
+*.o
+build.mk
+/etchdown
+/edtest
+/edfuzz
+/eddrive
+core
+# logs and NFS leftovers
+*.log
+hplog.txt
+.nfs*
+# test output
+etd*.etd
+etd*.stl
+etd*.3mf
+etd*.obj
+# private notes, never published
+/lab/
+/CLAUDE.md
+/docs/
+/TODO.md
+/tools/
+/hpbuild.sh

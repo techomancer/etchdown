@@ -1,0 +1,84 @@
+/*
+ * scene.h - the scene builder (ARCHITECTURE 7.1): turns the model and
+ * the style into world-space line batches for a backend.  No X here.
+ *
+ * Navigation LOD (ARCHITECTURE 7.4): level 0 draws every edge; level 1
+ * draws each complex part (more than 12 edges) as its bounding box;
+ * level 2 also drops every other small part.
+ */
+#ifndef ED_SCENE_H
+#define ED_SCENE_H
+
+#include "render/backend.h"
+#include "render/wmesh.h"
+
+#define ED_LOD_MAX  2
+#define ED_SCN_MAXB 23
+#define ED_FIG_NV   46          /* the scale figure's corners */
+#define ED_FIG_X    (-110.0)    /* ... and its foot, mm: left of the bed */
+#define ED_FIG_Y    100.0
+
+typedef struct {
+    int axes;           /* View > Axes */
+    int ground;         /* View > Sky and Ground */
+    int mono;           /* 1-bit: axes told apart by dash pattern */
+    int bed;            /* View > Printer Bed (ed_scn_set_bed) */
+    int figure;         /* View > Banana for Scale */
+} ed_style;
+
+typedef struct {
+    const ed_wmesh *mesh;
+
+    /* LOD data, built once per mesh: small parts' own edges (indices
+       into mesh->v) and complex parts' boxes (own vertices) */
+    int   *se[ED_LOD_MAX + 1];
+    int    nse[ED_LOD_MAX + 1];
+    ed_v3 *bv;
+    int    nbv;
+    int   *be[ED_LOD_MAX + 1];
+    int    nbe[ED_LOD_MAX + 1];
+
+    ed_v3  axv[4];      /* origin, +red, +green, +blue ends */
+    ed_v3  axn[4];      /* origin, -red, -green, -blue ends */
+    int    axe[6];
+
+    /* the printer bed: its box's 12 edges, then the grid's lines */
+    ed_v3 *bedv;
+    int   *bede;
+    int    nbedv, nbox, ngrid;
+
+    /* the scale figure (UX_SPEC 4.4), turned to this frame's eye: its
+       outline as lines, its parts as faces */
+    ed_v3  figv[ED_FIG_NV];
+    ed_pbatch fig;              /* np 0: not drawn */
+
+    const int *ef;      /* set by the caller: the mesh edges' faces
+                           (ed_lbatch.ef), or NULL */
+
+    /* set by the caller: line batches drawn over the model (selected
+       edges, hidden geometry), at every LOD */
+    const ed_lbatch *xb[10];
+    int    nxb;
+
+    ed_lbatch b[ED_SCN_MAXB];
+    int    nb;
+    int    edges;       /* model edges in the batches */
+} ed_scene;
+
+void ed_scn_init(ed_scene *s);
+void ed_scn_free(ed_scene *s);
+void ed_scn_set_mesh(ed_scene *s, const ed_wmesh *m);   /* m may be NULL */
+/* The printer bed (UX_SPEC 4.1): the build volume x by y by z mm from
+   the origin, as a box, with a grid on its floor every 10 mm (100 mm on
+   a bed over a meter).  0 sizes: no bed. */
+void ed_scn_set_bed(ed_scene *s, double x, double y, double z);
+
+/* Fill s->b[0..nb-1] (bed and axes first, model on top) and *bg. */
+void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
+                  int lod, ed_bg *bg);
+
+/* A frame's faces, after ed_scn_build: the model's (whose depth range
+   also holds the scale figure), then the figure's. */
+void ed_scn_faces(ed_scene *s, ed_backend *be, ed_pbatch *model);
+
+#endif

@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "circle": original art, made by tools/mkicons.py */
+static const char *const circle_xpm[] = {
+"24 24 4 1",
+"  c None",
+"c c #A8C8E8",
+"k c #000000",
+"r c #CC0000",
+"                        ",
+"                        ",
+"         kkkkkk         ",
+"       kkcccccckk       ",
+"     kkcccccccccckk     ",
+"    kkcccccccccccckk    ",
+"   kkcccccccccccccckk   ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kccccccccrrcccccccck  ",
+"  kccccccccrrcccccccck  ",
+"  kcccccccccccccccccck  ",
+"  kcccccccccccccccccck  ",
+"   kcccccccccccccccck   ",
+"   kcccccccccccccccck   ",
+"   kkcccccccccccccckk   ",
+"    kkcccccccccccckk    ",
+"     kkcccccccccckk     ",
+"       kkcccccckk       ",
+"         kkkkkk         ",
+"                        ",
+"                        "
+};

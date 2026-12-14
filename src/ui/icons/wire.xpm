@@ -1,0 +1,31 @@
+/* XPM */
+/* EtchDown icon "wireframe": original art, made by tools/mkicons.py */
+static const char *const wire_xpm[] = {
+"24 24 2 1",
+"  c None",
+"k c #000000",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kk          kk ",
+"        k k         k k ",
+"       k  k        k  k ",
+"      k   k       k   k ",
+"     k    k      k    k ",
+"    k     k     k     k ",
+"   kkkkkkkkkkkkk      k ",
+"   k      k    k      k ",
+"   k      k    k      k ",
+"   k      k    k      k ",
+"   k      k    k      k ",
+"   k      kkkkkkkkkkkkk ",
+"   k     k     k     k  ",
+"   k    k      k    k   ",
+"   k   k       k   k    ",
+"   k  k        k  k     ",
+"   k k         k k      ",
+"   kk          kk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

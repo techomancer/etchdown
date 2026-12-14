@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "move": original art, made by tools/mkicons.py */
+static const char *const move_xpm[] = {
+"24 24 3 1",
+"  c None",
+"k c #000000",
+"r c #CC0000",
+"            r           ",
+"           rr           ",
+"          rrrr          ",
+"          rrrr          ",
+"         rrrrrr         ",
+"        rrrrrrr         ",
+"           rr           ",
+"           rr           ",
+"     r     rr     r     ",
+"    rr     rr     rr    ",
+"  rrrr    kkkk    rrrr  ",
+" rrrrrrrrrkkkkrrrrrrrrr ",
+"rrrrrrrrrrkkkkrrrrrrrrrr",
+"  rrrr    kkkk    rrrr  ",
+"    rr     rr     rr    ",
+"           rr           ",
+"           rr           ",
+"           rr           ",
+"         rrrrrrr        ",
+"          rrrrr         ",
+"          rrrrr         ",
+"           rrr          ",
+"           rrr          ",
+"            r           "
+};

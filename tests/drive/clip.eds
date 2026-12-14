@@ -1,0 +1,89 @@
+# Cut, Copy, Paste and Paste in Place (UX_SPEC 9.4): a box copied and
+# placed by an endpoint; a group copied, pasted and changed on its own;
+# a cut undone.
+view iso
+tool rect
+click @0,0,0
+type 40,20
+tool push
+click @20,10,0
+type 10
+expect counts 8 12 6
+# a line to an exact point, to paste at
+tool line
+click @0,0,0
+move @0,-50,0
+type 50
+esc
+expect counts 9 13 6
+tool select
+select all
+expect sel 19
+# the box only: Shift takes the line out
+click @0,-25,0 shift
+expect sel 18
+copy
+select none
+# the clipboard hangs by its low front left corner (0,0,0)
+paste
+expect hint paste
+move @0,-50,0
+expect counts 16 25 12
+esc
+expect counts 9 13 6
+expect hint select
+paste
+move @0,-50,0
+click @0,-50,0
+expect hint select
+expect counts 16 25 12
+expect vertex 0,-50,0
+expect vertex 40,-30,10
+expect closed 0
+expect valid
+expect oriented
+# the pasted entities are the selection
+expect sel 18
+undo
+expect counts 9 13 6
+redo
+expect counts 16 25 12
+# the line goes; a group of the pasted box (three clicks), copied, and
+# pasted on the first box's corner
+click @0,-25,0
+erase
+expect counts 16 24 12
+tclick @20,-40,10
+expect sel 18
+group
+expect groups 1
+expect sel 1
+copy
+paste
+click @40,0,0
+expect groups 2
+expect sel 1
+expect valid
+# the copy is a group of its own: emptying it leaves the first alone
+enter
+expect counts 8 12 6
+select all
+erase
+expect counts 0 0 0
+leave
+tool select
+click @20,-40,10
+enter
+expect counts 8 12 6
+leave
+# Cut takes it away as one step; Paste in Place puts it back
+cut
+expect groups 1
+expect sel 0
+pastehere
+expect groups 2
+expect sel 1
+expect valid
+undo
+undo
+expect groups 2

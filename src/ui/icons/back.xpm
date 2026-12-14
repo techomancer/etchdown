@@ -1,0 +1,32 @@
+/* XPM */
+/* EtchDown icon "back": original art, made by tools/mkicons.py */
+static const char *const back_xpm[] = {
+"24 24 3 1",
+"  c None",
+"b c #0000CC",
+"k c #000000",
+"                        ",
+"                        ",
+"          kkkkkkkkkkkkk ",
+"         kbbbbbbbbbbbkk ",
+"        k bbbbbbbbbbkbk ",
+"       k  kbbbbbbbbkbbk ",
+"      k   kbbbbbbbkbbbk ",
+"     k    bbbbbbbkbbbbk ",
+"    k     bbbbbbkbbbbbk ",
+"   kkkkkkkkkkkkkbbbbbbk ",
+"   k      kbbbbkbbbbbbk ",
+"   k      bbbbbkbbbbbbk ",
+"   k      bbbbbkbbbbbbk ",
+"   k      kbbbbkbbbbbbk ",
+"   k      kk  kk  kk  k ",
+"   k     k     k     k  ",
+"   k           k    k   ",
+"   k           k   k    ",
+"   k  k        k  k     ",
+"   k k         k k      ",
+"   k           kk       ",
+"   kkkkkkkkkkkkk        ",
+"                        ",
+"                        "
+};

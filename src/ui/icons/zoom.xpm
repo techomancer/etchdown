@@ -1,0 +1,33 @@
+/* XPM */
+/* EtchDown icon "zoom": original art, made by tools/mkicons.py */
+static const char *const zoom_xpm[] = {
+"24 24 4 1",
+"  c None",
+"c c #A8C8E8",
+"d c #707070",
+"k c #000000",
+"                        ",
+"                        ",
+"       kkkkk            ",
+"     kkkkkkkkk          ",
+"    kkkccccckkk         ",
+"   kkkccccccckkk        ",
+"   kkcccckcccckk        ",
+"  kkkcccckcccckkk       ",
+"  kkccccckccccckk       ",
+"  kkcckkkkkkkcckk       ",
+"  kkccccckccccckk       ",
+"  kkkcccckcccckkk       ",
+"   kkcccckcccckk        ",
+"   kkkccccccckkk        ",
+"    kkkccccckkkd        ",
+"     kkkkkkkkk kd       ",
+"       kkkkk    kd      ",
+"                 kd     ",
+"                  kd    ",
+"                   kd   ",
+"                    kd  ",
+"                     kd ",
+"                      k ",
+"                        "
+};

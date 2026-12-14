@@ -1,0 +1,70 @@
+# UX_SPEC 14, walkthrough 7: rotate and resize.
+view iso
+# 1. a 30 x 10 x 5 box, triple-click it, Ctrl+G
+tool rect
+click @0,0,0
+type 30,10
+tool push
+click @15,5,0
+type 5
+zoom 0.5
+tool select
+tclick @15,5,5
+group
+expect groups 1
+# 2. Q, up arrow locks blue, a bottom corner is the center, click along
+#    red, type 30
+tool rotate
+key up
+click @0,0,0
+click @20,0,0
+type 30
+# 3. M, Ctrl, move along red, type 50: a copy 50 mm away
+tool move
+click @0,0,0 ctrl
+move @20,0,0 ctrl
+expect tip On Red Axis
+type 50
+expect groups 2
+# 4. S on the copy (the copy is the selection now), Ctrl (about the
+#    center), drag a corner grip, type 2
+expect sel 1
+tool scale
+drag @70.981,23.660,5 @74,26,5 ctrl
+type 2
+# 5. S again, drag the end-face grip along the long axis, type 45mm
+drag @86.471,26.830,2.5 @90.8,29.33,2.5
+type 45mm
+expect valid
+# Pass: the copy is 45 x 20 x 10
+expect info Size: 45.0mm x 20.0mm x 10.0mm
+# Pass: the original is still 30 x 10 x 5 and turned 30 degrees
+tool select
+select none
+click @12.99,7.5,5
+expect info Size: 30.0mm x 10.0mm x 5.0mm
+tool tape
+click @0,0,0
+click @25.981,15,0
+expect vcb 30.0mm
+# an edge measured with the Protractor reads 30 degrees (Ctrl: no guide)
+tool protractor
+key up
+click @0,0,0
+click @20,0,0
+move @25.981,15,0
+expect tip Endpoint
+expect vcb 30.0
+click @25.981,15,0 ctrl
+expect vcb 30.0
+# Pass: undo five times restores the single unrotated box exactly
+undo
+undo
+undo
+undo
+undo
+expect groups 0
+expect counts 8 12 6
+tool select
+select all
+expect info Size: 30.0mm x 10.0mm x 5.0mm

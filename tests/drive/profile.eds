@@ -1,0 +1,53 @@
+# A pushed circle: its side edges are soft.  Only the two on the
+# outline from the eye are drawn (profiles), in any view.
+size 640 480
+tool circle
+click @0,0,0
+type 10
+tool push
+click @0,0,0
+type 20
+esc
+expect counts 48 72 26
+expect valid
+view iso
+extents
+expect profiles 2
+view front
+expect profiles 2
+ortho 1
+expect profiles 2
+view top
+expect profiles 0
+ortho 0
+expect profiles 0
+view iso
+expect profiles 2
+# in a group, and outside the context while another group is edited
+select all
+group
+expect profiles 2
+tool select
+expect path
+dclick @10,0,10
+expect path Model > Group
+expect profiles 2
+leave
+expect path
+tool circle
+click @40,0,0
+type 5
+tool select
+dclick @10,0,10
+expect profiles 2
+expect valid
+# nested: the breadcrumb grows
+select all
+group
+tool select
+dclick @10,0,10
+expect path Model > Group > Group
+expect profiles 2
+leave
+leave
+expect path
