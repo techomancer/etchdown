@@ -46,7 +46,8 @@ static ed_h face(ed_eset *s, const ed_v3 *p, int n, ed_v3 nrm, ed_u32 mat)
     return f;
 }
 
-static void quad(ed_eset *s, ed_v3 a, ed_v3 b, ed_v3 c, ed_v3 d,
+/* a four-sided face (not "quad": HP-UX and AIX sys/types.h have that) */
+static void four(ed_eset *s, ed_v3 a, ed_v3 b, ed_v3 c, ed_v3 d,
                  ed_v3 nrm, ed_u32 mat)
 {
     ed_v3 p[4];
@@ -99,7 +100,7 @@ static void extrude(ed_eset *s, const double *uv, int n, ed_v3 o, ed_v3 U,
     for (i = 0; i < n; i++) {
         j = (i + 1) % n;
         d = ed_v3_sub(a[j], a[i]);
-        quad(s, a[i], a[j], b[j], b[i],
+        four(s, a[i], a[j], b[j], b[i],
              area > 0.0 ? ed_v3_cross(d, w) : ed_v3_cross(w, d), mat);
     }
     ed_free(a);
@@ -195,7 +196,7 @@ static void lathe(ed_eset *s, const prof *q, int sides, ed_v3 c,
                 tri(s, rg[i * sides + j], rg[i * sides + jn],
                     rg[(i + 1) * sides], nrm, mat);
             else
-                quad(s, rg[i * sides + j], rg[i * sides + jn],
+                four(s, rg[i * sides + j], rg[i * sides + jn],
                      rg[(i + 1) * sides + jn], rg[(i + 1) * sides + j],
                      nrm, mat);
         }
@@ -877,7 +878,7 @@ static void scene_chess(ed_model *m)
         for (j = 0; j < 8; j++) {
             x = -a + 40.0 * i;
             y = -a + 40.0 * j;
-            quad(s, V(x, y, t), V(x + 40, y, t), V(x + 40, y + 40, t),
+            four(s, V(x, y, t), V(x + 40, y, t), V(x + 40, y + 40, t),
                  V(x, y + 40, t), V(0, 0, 1), (i + j) % 2 ? light : darkw);
         }
     for (c = 0; c < 4; c++) {           /* the frame's top, mitred */
@@ -891,11 +892,11 @@ static void scene_chess(ed_model *m)
             p[3 + 7 - i] = ed_m4_point(&R, V(-a + 40.0 * i, -a, t));
         p[10] = ed_m4_point(&R, V(-a, -a, t));
         face(s, p, 11, V(0, 0, 1), frame);
-        quad(s, ed_m4_point(&R, V(-b, -b, 0)), ed_m4_point(&R, V(b, -b, 0)),
+        four(s, ed_m4_point(&R, V(-b, -b, 0)), ed_m4_point(&R, V(b, -b, 0)),
              ed_m4_point(&R, V(b, -b, t)), ed_m4_point(&R, V(-b, -b, t)),
              ed_m4_dir(&R, V(0, -1, 0)), frame);
     }
-    quad(s, V(-b, -b, 0), V(b, -b, 0), V(b, b, 0), V(-b, b, 0),
+    four(s, V(-b, -b, 0), V(b, -b, 0), V(b, b, 0), V(-b, b, 0),
          V(0, 0, -1), frame);
     place(m, 0, kb, V(0, 0, 0), 0.0, 1.0, 0);
 
@@ -954,7 +955,7 @@ static void scene_vase(ed_model *m)
         }
     for (q = 0; q < n; q++) {           /* the rim */
         qn = (q + 1) % n;
-        quad(s, o[VK * n + q], o[VK * n + qn], in[VK * n + qn],
+        four(s, o[VK * n + q], o[VK * n + qn], in[VK * n + qn],
              in[VK * n + q], V(0, 0, 1), glaze);
     }
     for (q = 0; q < n; q++)
