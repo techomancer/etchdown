@@ -1,8 +1,10 @@
 /*
  * r_igl.c - the model layer drawn by IRIS GL (see r_ogl.h): the same
  * calls as r_ogl.c, for IRIX 4 and 5, where SGI's boards draw IRIS GL
- * in an X window (the "mixed model": GLXgetconfig, GLXlink).  Built
- * with ED_HAVE_IGL in place of ED_HAVE_OGL.
+ * in an X window (the "mixed model": GLXgetconfig, GLXlink), and for
+ * IBM's GL 3.2 on AIX (winX(); 3D boards only: GTO, Gt4, GXT500,
+ * GXT800, GXT1000, ...).  Built with ED_HAVE_IGL in place of
+ * ED_HAVE_OGL.
  *
  * As r_ogl.c: the view and projection (glview.c) map the world to clip
  * space, y turned over; the faces, culled and colored as r_soft.c colors them,
@@ -24,12 +26,27 @@
 
 #ifdef ED_HAVE_IGL
 
+#if defined(OC_AIX3) || defined(OC_AIX4)
+#define IBM_GL                  /* IBM's GL 3.2: see link_win() */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#endif
+
 #include "geom/gops.h"
 #include "render/r_soft.h"
 #include "render/glview.h"
 /* last: gl.h has names (RED, Boolean, ...) ours must not meet */
 #include <gl/gl.h>
+#ifndef IBM_GL
 #include <gl/glws.h>
+#endif
+#ifndef PATTERN_16
+#define PATTERN_16 16           /* (IBM's gl.h: the size only) */
+#endif
 
 #define CHUNK  1024             /* edges between polls */
 #define ZPART  4096             /* depth kept between lines and faces:
@@ -65,17 +82,21 @@ struct ed_ogl {
                                    byte read back */
     unsigned long    lut[3][256];   /* byte read back -> image bits */
     char             name[96];
+    long             gid;       /* (IBM) the GL window */
     /* display lists (objects), as r_ogl.c's */
     Object           obj[NLIST];    /* 0: none */
     int              uselist;   /* 0 never, 1 a key seen twice, 2 at once */
     unsigned long    fkey, fsky, fseen, ekey, eseen;
     int              fstyle;
+    int              flip;      /* L_FACES has its faces turned over */
 };
 
-static const Matrix ident = {
+static Matrix ident = {       /* (IBM's loadmatrix() takes no const) */
     { 1.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f, 0.0f },
     { 0.0f, 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 1.0f }
 };
+
+#ifndef IBM_GL
 
 /* The visual and colormap IRIS GL draws in on screen scr: RGB, double
    buffered, the deepest depth buffer.  Asked once (GLXgetconfig's
@@ -145,6 +166,151 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
     return (VisualID)arg(cf, GLX_VISUAL);
 }
 
+/* GL for window g->win, of visual vis: NULL, or why not */
+static const char *link_win(ed_ogl *g, Visual *vis)
+{
+    XWindowAttributes wa;
+    GLXconfig *cf, *we;
+
+    if (!XGetWindowAttributes(g->dpy, g->win, &wa) ||
+        (cf = config(g->dpy, XScreenNumberOfScreen(wa.screen))) == NULL ||
+        (VisualID)arg(cf, GLX_VISUAL) != XVisualIDFromVisual(vis) ||
+        (we = entry(cf, GLX_WINDOW)) == NULL)
+        return "IRIS GL does not draw in this visual";
+    we->arg = (int)g->win;
+    if (GLXlink(g->dpy, cf) < 0)
+        return "IRIS GL could not draw in the viewport";
+    if (GLXwinset(g->dpy, g->win) < 0) {
+        GLXunlink(g->dpy, g->win);
+        return "IRIS GL could not draw in the viewport";
+    }
+    return NULL;
+}
+
+#else /* IBM_GL */
+
+/* winX() a window of visual vis (depth d) on screen scr, RGB and
+   double buffered, in display dpy's server: 1 if it works.  Where the
+   board draws no GL (a 2D board, or the X server lacks -x abx), IBM's
+   libgl says "1345-072" and ends the process, and in a virtual frame
+   buffer (X -vfb) winX() never returns: so a child process asks, for
+   at most PROBE_SECS seconds.  Asked once for each visual. */
+#define PROBE_SECS 10
+
+static int gl_works(Display *dpy, int scr, Visual *vis, int d)
+{
+    static VisualID asked;
+    static int works;
+    XSetWindowAttributes wa;
+    Display *c;
+    Window w;
+    pid_t pid, r = 0;
+    long gid;
+    int st = 0, fd, i;
+
+    if (asked == XVisualIDFromVisual(vis))
+        return works;
+    asked = XVisualIDFromVisual(vis);
+    works = 0;
+    XSync(dpy, False);
+    pid = fork();
+    if (pid == 0) {
+        fd = open("/dev/null", O_WRONLY);
+        if (fd >= 0)
+            dup2(fd, 2);
+        c = XOpenDisplay(DisplayString(dpy));
+        if (c == NULL)
+            _exit(2);
+        wa.colormap = XCreateColormap(c, RootWindow(c, scr), vis,
+                                      AllocNone);
+        wa.border_pixel = 0;
+        wa.override_redirect = True;
+        w = XCreateWindow(c, RootWindow(c, scr), 0, 0, 4, 4, 0, d,
+                          InputOutput, vis, CWColormap | CWBorderPixel |
+                          CWOverrideRedirect, &wa);
+        XMapWindow(c, w);
+        XSync(c, False);
+        gid = winX(c, w);
+        if (gid < 0)
+            _exit(3);
+        winset(gid);
+        RGBmode();
+        doublebuffer();
+        gconfig();
+        _exit(getgdesc(GD_BITS_NORM_DBL_RGB) > 0 &&
+              getgdesc(GD_BITS_ZBUFFER) > 0 ? 0 : 4);
+    }
+    if (pid < 0)
+        return 0;
+    for (i = 0; i <= PROBE_SECS; i++) {
+        if ((r = waitpid(pid, &st, WNOHANG)) == pid ||
+            (r < 0 && errno != EINTR))
+            break;
+        if (i < PROBE_SECS)
+            sleep(1);
+    }
+    if (r != pid) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, &st, 0) < 0 && errno == EINTR)
+            ;
+        return 0;
+    }
+    works = WIFEXITED(st) && WEXITSTATUS(st) == 0;
+    return works;
+}
+
+/* IBM's GL draws RGB in a window of a 24-bit TrueColor visual.  (The
+   GXT1000 wants DirectColor: not done.)  No GL call in this process
+   yet: gversion() before the first GL window dumps core on the GTO
+   (IBM's README). */
+VisualID ed_og_visual(Display *dpy, int scr, int hard)
+{
+    XVisualInfo tmpl, *vi;
+    VisualID id = 0;
+    int n = 0;
+
+    ED_UNUSED(hard);
+    tmpl.screen = scr;
+    tmpl.class = TrueColor;
+    tmpl.depth = 24;
+    vi = XGetVisualInfo(dpy, VisualScreenMask | VisualClassMask |
+                        VisualDepthMask, &tmpl, &n);
+    if (vi != NULL) {
+        if (n > 0 && gl_works(dpy, scr, vi[0].visual, vi[0].depth))
+            id = vi[0].visualid;
+        XFree((char *)vi);
+    }
+    return id;
+}
+
+/* IBM's libgl has no GLXlink(): IBM gives it only as the source of a
+   sample widget, which does this.  winX() makes the X window a GL
+   window; gconfig() makes it RGB and double buffered. */
+static const char *link_win(ed_ogl *g, Visual *vis)
+{
+    XWindowAttributes wa;
+
+    if (vis->class != TrueColor)
+        return "IBM GL draws only in a TrueColor visual";
+    if (!XGetWindowAttributes(g->dpy, g->win, &wa) ||
+        !gl_works(g->dpy, XScreenNumberOfScreen(wa.screen), vis, wa.depth))
+        return "IBM GL does not draw here (no 3D board?)";
+    XSync(g->dpy, False);
+    g->gid = winX(g->dpy, g->win);
+    if (g->gid < 0)
+        return "IBM GL could not draw in the viewport";
+    winset(g->gid);
+    RGBmode();
+    doublebuffer();
+    gconfig();
+    if (getgdesc(GD_BITS_NORM_DBL_RGB) <= 0 ||
+        getgdesc(GD_BITS_ZBUFFER) <= 0)
+        return "IBM GL has no RGB back buffer and depth buffer here";
+    return NULL;
+}
+
+#endif /* IBM_GL */
+
 /* IRIS GL's light as r_soft.c's, in the eye's space (ed_sw_light), on
    the colors c3f() gives (lmcolor LMC_AD): the light model's ambient
    light, ED_SW_AMBIENT of the color, and one light, the rest of it */
@@ -180,33 +346,19 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
                    size_t n)
 {
     static unsigned short dots[16], check[16];
-    XWindowAttributes wa;
-    GLXconfig *cf, *we;
     char ver[64];
     const char *s;
     ed_ogl *g;
     int r;
 
-    if (!XGetWindowAttributes(dpy, win, &wa) ||
-        (cf = config(dpy, XScreenNumberOfScreen(wa.screen))) == NULL ||
-        (VisualID)arg(cf, GLX_VISUAL) != XVisualIDFromVisual(vis) ||
-        (we = entry(cf, GLX_WINDOW)) == NULL) {
-        ed_strlcpy(why, "IRIS GL does not draw in this visual", n);
-        return NULL;
-    }
-    we->arg = (int)win;
-    if (GLXlink(dpy, cf) < 0) {
-        ed_strlcpy(why, "IRIS GL could not draw in the viewport", n);
-        return NULL;
-    }
-    if (GLXwinset(dpy, win) < 0) {
-        GLXunlink(dpy, win);
-        ed_strlcpy(why, "IRIS GL could not draw in the viewport", n);
-        return NULL;
-    }
     g = (ed_ogl *)ed_calloc(1, sizeof *g);
     g->dpy = dpy;
     g->win = win;
+    if ((s = link_win(g, vis)) != NULL) {
+        ed_strlcpy(why, s, n);
+        ed_free(g);
+        return NULL;
+    }
     g->white = vis->red_mask | vis->green_mask | vis->blue_mask;
     mmode(MVIEWING);
     zbuffer(TRUE);
@@ -228,8 +380,10 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
                                    : (r & 3) == 2 ? 0x2222 : 0x0000);
         check[r] = (unsigned short)((r & 1) ? 0x5555 : 0xAAAA);
     }
-    defpattern(PAT_DOTS, PATTERN_16, dots);
-    defpattern(PAT_CHECK, PATTERN_16, check);
+    /* through void *: SGI's gl.h takes unsigned short *, IBM's short *
+       (and in lrectread() unsigned long * and long *) */
+    defpattern(PAT_DOTS, PATTERN_16, (void *)dots);
+    defpattern(PAT_CHECK, PATTERN_16, (void *)check);
     deflinestyle(LS_DOT, 0xAAAA);
     deflinestyle(LS_DASH, 0xF0F0);
     lsrepeat(1);
@@ -241,8 +395,13 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
         g->obj[r] = genobj();
     memset(ver, 0, sizeof ver);
     gversion(ver);
+#ifdef IBM_GL
+    g->soft = 0;                /* IBM's GL draws only on 3D boards */
+    ed_snprintf(g->name, sizeof g->name, "IBM GL (%.40s)", ver);
+#else
     g->soft = !board_draws(ver);
     ed_snprintf(g->name, sizeof g->name, "IRIS GL (%.40s)", ver);
+#endif
     return g;
 }
 
@@ -265,7 +424,9 @@ void ed_og_close(ed_ogl *g)
     for (i = 0; i < NLIST; i++)
         if (g->obj[i] != 0)
             delobj(g->obj[i]);
-    GLXunlink(g->dpy, g->win);
+#ifndef IBM_GL
+    GLXunlink(g->dpy, g->win);  /* (IBM's goes with the X window) */
+#endif
     ed_free(g->pt);
     ed_free(g->pc);
     ed_free(g->tri);
@@ -308,10 +469,10 @@ static unsigned long gl_bits(void)
 
     cpack(0x000000UL);
     clear();
-    lrectread(0, 0, 0, 0, &p0);
+    lrectread(0, 0, 0, 0, (void *)&p0);
     cpack(0xFFFFFFUL);
     clear();
-    lrectread(0, 0, 0, 0, &p1);
+    lrectread(0, 0, 0, 0, (void *)&p1);
     return (p0 ^ p1) & 0xFFFFFFUL;
 }
 
@@ -328,11 +489,11 @@ static unsigned long x_bits(ed_ogl *g)
     XSetForeground(g->dpy, gc, g->white);
     XFillRectangle(g->dpy, g->win, gc, 0, wa.height - 1, 1, 1);
     XSync(g->dpy, False);
-    lrectread(0, 0, 0, 0, &q1);
+    lrectread(0, 0, 0, 0, (void *)&q1);
     XSetForeground(g->dpy, gc, 0);
     XFillRectangle(g->dpy, g->win, gc, 0, wa.height - 1, 1, 1);
     XSync(g->dpy, False);
-    lrectread(0, 0, 0, 0, &q0);
+    lrectread(0, 0, 0, 0, (void *)&q0);
     XFreeGC(g->dpy, gc);
     return (q0 ^ q1) & 0xFFFFFFUL;
 }
@@ -540,6 +701,18 @@ static void corner(ed_ogl *g, const ed_pbatch *pb, int off0, int k,
     vtx(&g->pt[k]);
 }
 
+/* 1: L_FACES gets its faces turned over, so that backface() culls the
+   sides turned away (IBM's GL has no frontface()) */
+static int flipped(const ed_ogl *g)
+{
+#ifdef IBM_GL
+    return !ed_gv_ccw(g->cam);
+#else
+    ED_UNUSED(g);
+    return 0;
+#endif
+}
+
 /* the material a face's sides are lit in: plain, or faded (glowing
    ED_SW_FADE / 256 of the sky, the color c3f() gives cut to the rest) */
 static void material(int faded)
@@ -567,6 +740,7 @@ static void build_faces(ed_ogl *g, const ed_pbatch *pb, unsigned long sky)
                         (float)ED_SW_FADE / 256.0f;
         lmdef(DEFMATERIAL, MAT_FADED, 0, em);
     }
+    g->flip = flipped(g);
     makeobj(g->obj[L_FACES]);
     if (lit)
         material(0);
@@ -619,7 +793,8 @@ static void build_faces(ed_ogl *g, const ed_pbatch *pb, unsigned long sky)
                 /* forward when the loop turns the side's way */
                 bgnpolygon();
                 for (i = 0; i < nidx; i++)
-                    corner(g, pb, off0, rev != side ? nidx - 1 - i : i,
+                    corner(g, pb, off0,
+                           (rev != side) != g->flip ? nidx - 1 - i : i,
                            smooth, side);
                 endpolygon();
                 continue;
@@ -628,7 +803,8 @@ static void build_faces(ed_ogl *g, const ed_pbatch *pb, unsigned long sky)
                 bgnpolygon();
                 for (j = 0; j < 3; j++)
                     corner(g, pb, off0,
-                           g->tri[3 * i + (side && j > 0 ? 3 - j : j)],
+                           g->tri[3 * i + ((side != g->flip) && j > 0
+                                           ? 3 - j : j)],
                            smooth, side);
                 endpolygon();
             }
@@ -658,7 +834,8 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
 
     if (g->obj[L_FACES] == 0 || pb->key == 0 || g->among)
         return 0;
-    if (pb->key != g->fkey || g->style != g->fstyle || sky != g->fsky) {
+    if (pb->key != g->fkey || g->style != g->fstyle || sky != g->fsky ||
+        flipped(g) != g->flip) {
         g->fkey = 0;
         if (pb->key != g->fseen && g->uselist < 2) {
             g->fseen = pb->key;
@@ -670,10 +847,14 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
         g->fsky = sky;
     }
     /* the window's y goes up: a side turned away goes the other way */
+#ifdef IBM_GL
+    backface(TRUE);             /* turned over in L_FACES if need be */
+#else
     if (ed_gv_ccw(g->cam))
         backface(TRUE);
     else
         frontface(TRUE);
+#endif
     shademodel(GOURAUD);
     if (lit)
         light();
@@ -684,7 +865,9 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
     }
     shademodel(FLAT);
     backface(FALSE);
+#ifndef IBM_GL
     frontface(FALSE);
+#endif
     return 1;
 }
 
@@ -875,7 +1058,8 @@ void ed_og_end(ed_ogl *g, XImage *img)
         g->caprb = need;
     }
     readsource(SRC_BACK);
-    lrectread(0, 0, (Screencoord)(w - 1), (Screencoord)(h - 1), g->rb);
+    lrectread(0, 0, (Screencoord)(w - 1), (Screencoord)(h - 1),
+              (void *)g->rb);
     /* each byte read back to its bits of the image's pixel */
     for (i = 0; i < 3; i++) {
         m = i == 0 ? img->red_mask : i == 1 ? img->green_mask

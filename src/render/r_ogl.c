@@ -4,8 +4,9 @@
  * The view: the camera's view and projection (glview.c, ed_gv_split)
  * map the world to clip space, with y turned over so that the first
  * row OpenGL reads back is the top row of the view.  Faces
- * are pushed back a little (polygon offset) so that their edges show on
- * them.  Faces are culled and colored here (with r_soft.c's colors);
+ * are pushed back a little (polygon offset; OpenGL 1.0 has none: the
+ * faces get the far part of the depth range) so that their edges show
+ * on them.  Faces are culled and colored here (with r_soft.c's colors);
  * OpenGL transforms, clips, fills and tests depth.  Polygons with holes
  * or not convex go through the GLU tessellator.  Built with
  * ED_HAVE_OGL; with ED_HAVE_IGL r_igl.c has these calls (IRIS GL).
@@ -112,6 +113,37 @@ void ed_og_close(ed_ogl *g)
 #include "render/r_soft.h"
 #include "render/glview.h"
 
+/* OpenGL 1.0 (IBM's on AIX 3) has no polygon offset: the faces get the
+   far part of the depth range, the lines and dots the near part, as in
+   r_igl.c.  ED_OGL10: that, and GLU 1.1's calls, on newer ones (a
+   test). */
+#if defined(GL_VERSION_1_1) && !defined(ED_OGL10)
+#define HAVE_OFFSET
+#endif
+#ifdef HAVE_OFFSET
+#define FACES_BACK()  glEnable(GL_POLYGON_OFFSET_FILL)
+#define FACES_DONE()  glDisable(GL_POLYGON_OFFSET_FILL)
+#else
+#define ZPART (1.0 / 4096.0)
+#define FACES_BACK()  glDepthRange(ZPART, 1.0)
+#define FACES_DONE()  glDepthRange(0.0, 1.0 - ZPART)
+#endif
+
+/* GLU 1.0 and 1.1 (IBM's on AIX 3) have the older tessellator: no new
+   points where edges cross (such a face is not drawn), no normal
+   given, odd winding */
+#ifndef GLU_TESS_BEGIN
+#define OLD_GLU
+typedef GLUtriangulatorObj GLUtesselator;
+#define GLU_TESS_BEGIN     GLU_BEGIN
+#define GLU_TESS_VERTEX    GLU_VERTEX
+#define GLU_TESS_END       GLU_END
+#define GLU_TESS_ERROR     GLU_ERROR
+#define GLU_TESS_EDGE_FLAG GLU_EDGE_FLAG
+#elif defined(ED_OGL10)
+#define OLD_GLU
+#endif
+
 /* the type gluTessCallback() takes: Mesa names it, HP's GLU 1.2 says
    GLvoid (*)() */
 #ifdef GLAPIENTRYP
@@ -171,12 +203,13 @@ struct ed_ogl {
 };
 
 /* 1: OpenGL draws in vi with a back buffer and a depth buffer, as RGB
-   (12 bits and more: 24-plane SGI boards double-buffer 4, 4, 4) */
-static int usable(Display *dpy, XVisualInfo *vi, int *zbits)
+   of mind bits or more (12 to choose: 24-plane SGI boards double-buffer
+   4, 4, 4; 8 if asked for: AIX 3's soft OpenGL has 3, 3, 2) */
+static int usable(Display *dpy, XVisualInfo *vi, int mind, int *zbits)
 {
     int v = 0;
 
-    if (vi->class != TrueColor || vi->depth < 12)
+    if (vi->class != TrueColor || vi->depth < mind)
         return 0;
     if (glXGetConfig(dpy, vi, GLX_USE_GL, &v) != 0 || !v)
         return 0;
@@ -198,13 +231,13 @@ static const char *gls(GLenum what)
     return s != NULL ? s : "";
 }
 
-/* 1: the renderer r draws on the CPU: Mesa's software ones, and the
-   Indy's XL (NEWPORT: the board fills spans, the CPU does the rest,
-   depth too) */
+/* 1: the renderer r draws on the CPU: Mesa's software ones, IBM's
+   Softgraphics ("IBM SoftRaster"), and the Indy's XL (NEWPORT: the
+   board fills spans, the CPU does the rest, depth too) */
 static int soft_renderer(const char *r)
 {
     return strstr(r, "llvmpipe") != NULL || strstr(r, "softpipe") != NULL ||
-           strstr(r, "Software") != NULL || strstr(r, "Mesa X11") != NULL ||
+           strstr(r, "Soft") != NULL || strstr(r, "Mesa X11") != NULL ||
            strncmp(r, "NEWPORT", 7) == 0;
 }
 
@@ -275,10 +308,10 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
     /* the default visual if it will do: no colormap of our own */
     def = XVisualIDFromVisual(DefaultVisual(dpy, scr));
     for (i = 0; i < n && best < 0; i++)
-        if (vi[i].visualid == def && usable(dpy, &vi[i], &z))
+        if (vi[i].visualid == def && usable(dpy, &vi[i], 12, &z))
             best = i;
     for (i = 0; i < n && best < 0; i++)
-        if (usable(dpy, &vi[i], &z) &&
+        if (usable(dpy, &vi[i], 12, &z) &&
             (fit(vi[i].depth) > fit(bd) ||
              (vi[i].depth == bd && z > bz))) {
             bd = vi[i].depth;
@@ -307,6 +340,7 @@ static void t_vertex(void *d)
     glVertex3dv(v->p);
 }
 
+#ifndef OLD_GLU
 static void t_combine(GLdouble p[3], void *d[4], GLfloat w[4], void **out)
 {
     ed_ogl *g = tess_og;
@@ -329,6 +363,7 @@ static void t_combine(GLdouble p[3], void *d[4], GLfloat w[4], void **out)
     }
     *out = v;
 }
+#endif
 
 static void t_error(GLenum e)
 {
@@ -428,7 +463,7 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     }
     tmpl.visualid = XVisualIDFromVisual(vis);
     vi = XGetVisualInfo(dpy, VisualIDMask, &tmpl, &nv);
-    if (vi == NULL || nv < 1 || !usable(dpy, vi, &z)) {
+    if (vi == NULL || nv < 1 || !usable(dpy, vi, 8, &z)) {
         if (vi != NULL)
             XFree((char *)vi);
         ed_strlcpy(why, "OpenGL does not draw in this visual", n);
@@ -460,19 +495,23 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     gluTessCallback(g->tess, GLU_TESS_BEGIN, TESS_FN(glBegin));
     gluTessCallback(g->tess, GLU_TESS_VERTEX, TESS_FN(t_vertex));
     gluTessCallback(g->tess, GLU_TESS_END, TESS_FN(glEnd));
-    gluTessCallback(g->tess, GLU_TESS_COMBINE, TESS_FN(t_combine));
     gluTessCallback(g->tess, GLU_TESS_ERROR, TESS_FN(t_error));
+#ifndef OLD_GLU
+    gluTessCallback(g->tess, GLU_TESS_COMBINE, TESS_FN(t_combine));
     gluTessProperty(g->tess, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_ODD);
+#endif
     g->ltess = gluNewTess();
     if (g->ltess != NULL) {
         gluTessCallback(g->ltess, GLU_TESS_BEGIN, TESS_FN(l_begin));
         gluTessCallback(g->ltess, GLU_TESS_EDGE_FLAG, TESS_FN(l_edge));
         gluTessCallback(g->ltess, GLU_TESS_VERTEX, TESS_FN(l_vertex));
         gluTessCallback(g->ltess, GLU_TESS_END, TESS_FN(l_end));
-        gluTessCallback(g->ltess, GLU_TESS_COMBINE, TESS_FN(t_combine));
         gluTessCallback(g->ltess, GLU_TESS_ERROR, TESS_FN(t_error));
+#ifndef OLD_GLU
+        gluTessCallback(g->ltess, GLU_TESS_COMBINE, TESS_FN(t_combine));
         gluTessProperty(g->ltess, GLU_TESS_WINDING_RULE,
                         GLU_TESS_WINDING_ODD);
+#endif
     }
 
     glDrawBuffer(GL_BACK);
@@ -481,7 +520,11 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     glDisable(GL_CULL_FACE);
     glShadeModel(GL_SMOOTH);
     glDepthFunc(GL_LEQUAL);
+#ifdef HAVE_OFFSET
     glPolygonOffset(1.0f, 2.0f);
+#else
+    FACES_DONE();
+#endif
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     set_light();
     r = getenv("ETCHDOWN_GLLIST");      /* (a test: 0 never, 1 at once) */
@@ -600,13 +643,45 @@ static int corners(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
     return nidx;
 }
 
+/* Polygon p's nl loops (lengths from pb->llen[k0]; corners g->tv) into
+   tessellator t, whose normal is wp */
+static void tess_poly(ed_ogl *g, GLUtesselator *t, const ed_pbatch *pb,
+                      int k0, int nl, const double *wp)
+{
+    int l, i, cnt, at;
+
+#ifdef OLD_GLU
+    ED_UNUSED(wp);
+    gluBeginPolygon(t);
+    for (l = 0, at = 0; l < nl; l++) {
+        cnt = pb->llen[k0 + l];
+        if (l > 0)
+            gluNextContour(t, GLU_UNKNOWN);
+        for (i = 0; i < cnt; i++, at++)
+            gluTessVertex(t, g->tv[at].p, &g->tv[at]);
+    }
+    gluEndPolygon(t);
+#else
+    gluTessNormal(t, wp[0], wp[1], wp[2]);
+    gluTessBeginPolygon(t, NULL);
+    for (l = 0, at = 0; l < nl; l++) {
+        cnt = pb->llen[k0 + l];
+        gluTessBeginContour(t);
+        for (i = 0; i < cnt; i++, at++)
+            gluTessVertex(t, g->tv[at].p, &g->tv[at]);
+        gluTessEndContour(t);
+    }
+    gluTessEndPolygon(t);
+#endif
+}
+
 /* Draw polygon p (loops from k0, indices from off0): in the current
    color, or (smooth) with a color at each corner from the normals vn. */
 static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
                       int off0, const double *wp, int smooth,
                       const unsigned long *mr, int back, int cls)
 {
-    int nl = pb->nloop[p], l, i, cnt, at, nidx;
+    int nl = pb->nloop[p], at, nidx;
 
     nidx = corners(g, pb, p, k0, off0);
     for (at = 0; smooth && at < nidx; at++)
@@ -625,16 +700,7 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
     tess_og = g;
     g->smooth = smooth;
     g->nex = 0;
-    gluTessNormal(g->tess, wp[0], wp[1], wp[2]);
-    gluTessBeginPolygon(g->tess, NULL);
-    for (l = 0, at = 0; l < nl; l++) {
-        cnt = pb->llen[k0 + l];
-        gluTessBeginContour(g->tess);
-        for (i = 0; i < cnt; i++, at++)
-            gluTessVertex(g->tess, g->tv[at].p, &g->tv[at]);
-        gluTessEndContour(g->tess);
-    }
-    gluTessEndPolygon(g->tess);
+    tess_poly(g, g->tess, pb, k0, nl, wp);
 }
 
 /* ---- display lists ------------------------------------------------ */
@@ -655,7 +721,7 @@ static void triangles(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
 {
     tvert *a, *b, *d;
     double u[3], v[3];
-    int nl = pb->nloop[p], nidx, l, i, k, cnt, at;
+    int nl = pb->nloop[p], nidx, i, k, at;
 
     nidx = corners(g, pb, p, k0, off0);
     for (at = 0; smooth && at < nidx; at++)
@@ -671,16 +737,7 @@ static void triangles(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
         }
     } else {
         g->nex = 0;
-        gluTessNormal(g->ltess, wp[0], wp[1], wp[2]);
-        gluTessBeginPolygon(g->ltess, NULL);
-        for (l = 0, at = 0; l < nl; l++) {
-            cnt = pb->llen[k0 + l];
-            gluTessBeginContour(g->ltess);
-            for (i = 0; i < cnt; i++, at++)
-                gluTessVertex(g->ltess, g->tv[at].p, &g->tv[at]);
-            gluTessEndContour(g->ltess);
-        }
-        gluTessEndPolygon(g->ltess);
+        tess_poly(g, g->ltess, pb, k0, nl, wp);
     }
     for (i = 0; i + 3 <= g->ntri; i += 3) {
         a = g->tri[i];
@@ -896,14 +953,14 @@ void ed_og_faces(ed_ogl *g, const ed_pbatch *pb)
         start(g, pb);
     if (g->state != DRAWING)
         return;
-    glEnable(GL_POLYGON_OFFSET_FILL);
+    FACES_BACK();
     if (g->nfaces++ > 0) {
         more_faces(g, pb);
-        glDisable(GL_POLYGON_OFFSET_FILL);
+        FACES_DONE();
         return;
     }
     if (list_faces(g, pb)) {
-        glDisable(GL_POLYGON_OFFSET_FILL);
+        FACES_DONE();
         return;
     }
     c = g->cam;
@@ -926,7 +983,7 @@ void ed_og_faces(ed_ogl *g, const ed_pbatch *pb)
             color(ed_sw_face_rgb(pl, back, cls, g->style, mr));
         send_poly(g, pb, p, k0, off0, wp, smooth, mr, back, cls);
     }
-    glDisable(GL_POLYGON_OFFSET_FILL);
+    FACES_DONE();
 }
 
 /* Selected faces: dots in their color, on the faces. */

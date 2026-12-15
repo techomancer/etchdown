@@ -19,7 +19,7 @@ IRIX 5.3
 | Platform | CPU | Graphics acceleration |
 |---|---|---|
 | HP-UX 9, 10.20, 11.x | PA-RISC | PEX 5.1 (HP-UX 9), OpenGL (HP-UX 11) |
-| AIX 3.2, 4.x, 5.1 | POWER | none |
+| AIX 3.2, 4.x, 5.1 | POWER | OpenGL, IBM GL 3.2 (AIX 3.2, 4.x) |
 | IRIX 4.0.5, 5.3, 6.5 | MIPS | IRIS GL (IRIX 4, 5), OpenGL (IRIX 6.5) |
 | OSF/1 3.2, Digital UNIX 4.0, Tru64 5.1 | Alpha | none |
 | Linux | any | none |
