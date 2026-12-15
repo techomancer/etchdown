@@ -54,6 +54,8 @@ typedef struct {
 
     const int *ef;      /* set by the caller: the mesh edges' faces
                            (ed_lbatch.ef), or NULL */
+    unsigned long mkey; /* set by the caller after ed_scn_set_mesh: the
+                           mesh edges' ed_lbatch.key, or 0 */
 
     /* set by the caller: line batches drawn over the model (selected
        edges, hidden geometry), at every LOD */

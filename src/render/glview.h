@@ -16,6 +16,12 @@
    in parallel. */
 void ed_gv_matrix(const ed_camera *c, double nz, double fz, double m[16]);
 
+/* The same as two matrices, m = p v: the projection p, and the view v
+   (the world to the eye as OpenGL has it: x right, y up, z toward the
+   eye, right-handed), for lighting, which is done after v. */
+void ed_gv_split(const ed_camera *c, double nz, double fz, double p[16],
+                 double v[16]);
+
 /* The depths for a frame whose first faces are pb (NULL: none), for
    ed_gv_matrix().  Returns 1 if the eye is among the faces: then no
    face is culled. */
@@ -38,6 +44,11 @@ int ed_gv_culled(int cls, int back, int among);
 
 /* 1: pl (ed_gv_plane) has its back to the eye. */
 int ed_gv_back(const ed_camera *c, const double pl[4]);
+
+/* 1: through ed_gv_matrix(), a face whose corners go counter-clockwise
+   about its normal goes counter-clockwise in the window (y up) when its
+   front is to the eye; 0: clockwise. */
+int ed_gv_ccw(const ed_camera *c);
 
 /* The color (0xRRGGBB) at a corner with world normal vn (3 numbers) of
    a smooth face, as r_soft.c shades it. */

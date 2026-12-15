@@ -208,6 +208,8 @@ void ed_scn_init(ed_scene *s)
     s->fig.vn = NULL;
     s->fig.xv = NULL;
     s->fig.nxv = 0;
+    s->fig.key = 0;
+    s->mkey = 0;
     s->nb = 0;
     s->nxb = 0;
     s->edges = 0;
@@ -296,6 +298,7 @@ void ed_scn_set_mesh(ed_scene *s, const ed_wmesh *m)
 
     free_lod(s);
     s->mesh = m;
+    s->mkey = 0;
     if (m == NULL)
         return;
     for (i = 0; i < m->np; i++) {
@@ -345,6 +348,7 @@ static void batch(ed_scene *s, const ed_v3 *v, int nv, const int *e, int ne,
     b->dash = dash;
     b->width = 1;
     b->ef = NULL;
+    b->key = 0;
 }
 
 void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
@@ -398,8 +402,10 @@ void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
     if (m != NULL && m->ne > 0) {
         if (lod == 0) {
             batch(s, m->v, m->nv, m->e, m->ne, ED_COL_EDGE, ED_DASH_SOLID);
-            if (s->nb > before)
+            if (s->nb > before) {
                 s->b[s->nb - 1].ef = s->ef;
+                s->b[s->nb - 1].key = s->mkey;
+            }
         } else {
             batch(s, m->v, m->nv, s->se[lod], s->nse[lod], ED_COL_EDGE,
                   ED_DASH_SOLID);

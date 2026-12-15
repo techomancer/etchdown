@@ -58,6 +58,8 @@ typedef struct {
     ed_lbatch selb, hidb, dimb, guib, gselb, profb[3];
     ed_pbatch faces;            /* selected faces (and the tool's) */
     ed_pbatch allf;             /* all faces */
+    unsigned long key;          /* this snapshot's, new at each build:
+                                   allf's and the mesh edges' key */
 } ed_msnap;
 
 void ed_ms_init(ed_msnap *ms);

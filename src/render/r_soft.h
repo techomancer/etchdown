@@ -64,4 +64,14 @@ unsigned long ed_sw_face_rgb(const double pl[4], int back, int cls,
 unsigned long ed_sw_corner_rgb(const double n[3], int back, int cls,
                                int style, const unsigned long *mrgb);
 
+/* The light, for backends that light faces themselves (r_ogl.c's
+   lists): a side's color is its base times AMBIENT + (1 - AMBIENT) *
+   max(0, n . l), with l (from ed_sw_light) the way to the light in view
+   space; a face outside the editing context then goes FADE / 256 of the
+   way to the sky color. */
+#define ED_SW_AMBIENT 0.5
+#define ED_SW_FADE    154
+void          ed_sw_light(double l[3]);
+unsigned long ed_sw_base(int back, int style, const unsigned long *mrgb);
+
 #endif

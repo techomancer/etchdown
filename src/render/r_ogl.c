@@ -1,15 +1,24 @@
 /*
  * r_ogl.c - the model layer drawn by OpenGL (see r_ogl.h).
  *
- * The view: one matrix (glview.c), the camera's projection times its
- * view matrix, maps the world to clip space, with y turned over so that
- * the first row OpenGL reads back is the top row of the view.  Faces
+ * The view: the camera's view and projection (glview.c, ed_gv_split)
+ * map the world to clip space, with y turned over so that the first
+ * row OpenGL reads back is the top row of the view.  Faces
  * are pushed back a little (polygon offset) so that their edges show on
  * them.  Faces are culled and colored here (with r_soft.c's colors);
  * OpenGL transforms, clips, fills and tests depth.  Polygons with holes
  * or not convex go through the GLU tessellator.  Built with
  * ED_HAVE_OGL; with ED_HAVE_IGL r_igl.c has these calls (IRIS GL).
+ *
+ * Display lists: a batch with a key (the model's faces and edges) goes
+ * into a list the second frame it comes unchanged, and later frames
+ * only call the list.  The list holds each side of a face that may
+ * show, turned to that side; OpenGL culls the sides turned away and
+ * lights the faces (as r_soft.c lights them: the light moves with the
+ * eye), so one list draws every view.  With the eye among the faces
+ * the culled sides must show: no list then.
  */
+#include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include "port/ed_port.h"
@@ -113,6 +122,11 @@ void ed_og_close(ed_ogl *g)
 
 #define CHUNK  1024             /* edges between polls */
 #define EXTRA  64               /* tessellator points made per polygon */
+#define TCHUNK 3000             /* corners in one glBegin() of a list */
+
+#define L_FACES 0               /* the display lists */
+#define L_EDGES 1
+#define NLIST   2
 
 enum { IDLE, BEGUN, DRAWING };
 
@@ -120,6 +134,7 @@ enum { IDLE, BEGUN, DRAWING };
 typedef struct {
     GLdouble p[3];
     GLfloat  c[3];
+    GLfloat  n[3];              /* the normal (lists, smooth faces) */
 } tvert;
 
 struct ed_ogl {
@@ -141,6 +156,18 @@ struct ed_ogl {
     unsigned char   *rb;        /* the view read back, RGBA */
     size_t           caprb;
     char             name[96];
+    /* display lists */
+    GLuint           lists;     /* NLIST lists, 0: none */
+    int              uselist;   /* 0 never, 1 a key seen twice, 2 at once */
+    GLUtesselator   *ltess;     /* the tessellator for lists: triangles */
+    tvert          **tri;       /* a polygon's triangles, 3 corners each */
+    int              ntri, captri;
+    unsigned long    fkey;      /* the batch in L_FACES (0: none) ... */
+    int              fstyle;    /* ... its style ... */
+    unsigned long    fsky;      /* ... and the sky color it fades to */
+    unsigned long    fseen;     /* the faces drawn last without a list */
+    unsigned long    fbad;      /* faces OpenGL could not keep */
+    unsigned long    ekey, eseen, ebad;     /* the same for L_EDGES */
 };
 
 /* 1: OpenGL draws in vi with a back buffer and a depth buffer, as RGB
@@ -284,10 +311,12 @@ static void t_combine(GLdouble p[3], void *d[4], GLfloat w[4], void **out)
     v = &g->ex[g->nex++];
     memcpy(v->p, p, sizeof v->p);
     for (k = 0; k < 3; k++) {
-        v->c[k] = 0.0f;
+        v->c[k] = v->n[k] = 0.0f;
         for (i = 0; i < 4; i++)
-            if (d[i] != NULL)
+            if (d[i] != NULL) {
                 v->c[k] += w[i] * ((tvert *)d[i])->c[k];
+                v->n[k] += w[i] * ((tvert *)d[i])->n[k];
+            }
     }
     *out = v;
 }
@@ -297,17 +326,82 @@ static void t_error(GLenum e)
     ED_UNUSED(e);
 }
 
+/* the list tessellator's: with an edge flag call it makes only
+   separate triangles, whose corners go to tess_og->tri */
+static void l_begin(GLenum type)
+{
+    ED_UNUSED(type);
+}
+
+static void l_edge(GLboolean f)
+{
+    ED_UNUSED(f);
+}
+
+static void l_end(void)
+{
+}
+
+static void l_vertex(void *d)
+{
+    ed_ogl *g = tess_og;
+
+    if (g->ntri >= g->captri) {
+        g->captri = g->captri * 2 + 96;
+        g->tri = (tvert **)ed_realloc(g->tri, (size_t)g->captri *
+                                              sizeof *g->tri);
+    }
+    g->tri[g->ntri++] = (tvert *)d;
+}
+
 static void free_og(ed_ogl *g)
 {
     if (g->tess != NULL)
         gluDeleteTess(g->tess);
+    if (g->ltess != NULL)
+        gluDeleteTess(g->ltess);
     if (g->ctx != NULL) {
+        if (g->lists != 0)
+            glDeleteLists(g->lists, NLIST);
         glXMakeCurrent(g->dpy, None, NULL);
         glXDestroyContext(g->dpy, g->ctx);
     }
     ed_free(g->tv);
+    ed_free(g->tri);
     ed_free(g->rb);
     ed_free(g);
+}
+
+/* OpenGL's light as r_soft.c's, in the eye's space (ed_sw_light: set
+   with the model-view matrix at I, it stays there), on the colors
+   glColor() gives: the ambient light, ED_SW_AMBIENT of the color, and
+   one light, the rest of it */
+static void set_light(void)
+{
+    GLfloat amb[4], dif[4], none[4], pos[4];
+    double l[3];
+    int i;
+
+    ed_sw_light(l);
+    l[2] = -l[2];       /* ed_gv_split()'s eye: z toward the eye */
+    for (i = 0; i < 3; i++) {
+        amb[i] = (GLfloat)ED_SW_AMBIENT;
+        dif[i] = (GLfloat)(1.0 - ED_SW_AMBIENT);
+        none[i] = 0.0f;
+        pos[i] = (GLfloat)l[i];
+    }
+    amb[3] = dif[3] = none[3] = 1.0f;
+    pos[3] = 0.0f;
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glLightfv(GL_LIGHT0, GL_POSITION, pos);
+    glLightModelfv(GL_LIGHT_MODEL_AMBIENT, amb);
+    glLightfv(GL_LIGHT0, GL_AMBIENT, none);
+    glLightfv(GL_LIGHT0, GL_DIFFUSE, dif);
+    glLightfv(GL_LIGHT0, GL_SPECULAR, none);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, none);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, none);
+    glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 }
 
 ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
@@ -360,6 +454,17 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     gluTessCallback(g->tess, GLU_TESS_COMBINE, TESS_FN(t_combine));
     gluTessCallback(g->tess, GLU_TESS_ERROR, TESS_FN(t_error));
     gluTessProperty(g->tess, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_ODD);
+    g->ltess = gluNewTess();
+    if (g->ltess != NULL) {
+        gluTessCallback(g->ltess, GLU_TESS_BEGIN, TESS_FN(l_begin));
+        gluTessCallback(g->ltess, GLU_TESS_EDGE_FLAG, TESS_FN(l_edge));
+        gluTessCallback(g->ltess, GLU_TESS_VERTEX, TESS_FN(l_vertex));
+        gluTessCallback(g->ltess, GLU_TESS_END, TESS_FN(l_end));
+        gluTessCallback(g->ltess, GLU_TESS_COMBINE, TESS_FN(t_combine));
+        gluTessCallback(g->ltess, GLU_TESS_ERROR, TESS_FN(t_error));
+        gluTessProperty(g->ltess, GLU_TESS_WINDING_RULE,
+                        GLU_TESS_WINDING_ODD);
+    }
 
     glDrawBuffer(GL_BACK);
     glReadBuffer(GL_BACK);
@@ -369,6 +474,11 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     glDepthFunc(GL_LEQUAL);
     glPolygonOffset(1.0f, 2.0f);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    set_light();
+    r = getenv("ETCHDOWN_GLLIST");      /* (a test: 0 never, 1 at once) */
+    g->uselist = r == NULL ? 1 : strcmp(r, "0") == 0 ? 0 : 2;
+    if (g->ltess != NULL && g->uselist > 0)
+        g->lists = glGenLists(NLIST);
 
     r = gls(GL_RENDERER);
     g->soft = soft_renderer(r);
@@ -399,14 +509,16 @@ void ed_og_close(ed_ogl *g)
    or NULL for none). */
 static void start(ed_ogl *g, const ed_pbatch *pb)
 {
-    double nz, fz, m[16];
+    double nz, fz, p[16], v[16];
 
     g->among = ed_gv_range(g->cam, pb, &nz, &fz);
-    ed_gv_matrix(g->cam, nz, fz, m);
+    /* the view in the model-view matrix: lighting is done in the eye's
+       space (set_light()) */
+    ed_gv_split(g->cam, nz, fz, p, v);
     glMatrixMode(GL_PROJECTION);
-    glLoadMatrixd(m);
+    glLoadMatrixd(p);
     glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
+    glLoadMatrixd(v);
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     g->state = DRAWING;
@@ -455,16 +567,15 @@ static void rgbf(unsigned long rgb, GLfloat *c)
     c[2] = (GLfloat)(rgb & 0xFF) / 255.0f;
 }
 
-/* Draw polygon p (loops from k0, indices from off0): in the current
-   color, or (smooth) with a color at each corner from the normals vn. */
-static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
-                      int off0, const double *wp, int smooth,
-                      const unsigned long *mr, int back, int cls)
+/* Polygon p's corners (loops from k0, indices from off0) in g->tv.
+   Returns how many. */
+static int corners(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
+                   int off0)
 {
     tvert *t;
-    int nl = pb->nloop[p], l, i, cnt, at, nidx = 0;
+    int l, at, nidx = 0;
 
-    for (l = 0; l < nl; l++)
+    for (l = 0; l < pb->nloop[p]; l++)
         nidx += pb->llen[k0 + l];
     if (nidx > g->captv) {
         g->captv = nidx + nidx / 2 + 64;
@@ -476,11 +587,22 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
         t->p[0] = pb->v[pb->idx[off0 + at]].x;
         t->p[1] = pb->v[pb->idx[off0 + at]].y;
         t->p[2] = pb->v[pb->idx[off0 + at]].z;
-        if (!smooth)
-            continue;
-        rgbf(ed_gv_corner(g->cam, pb->vn + 3 * (off0 + at), back, cls,
-                          g->style, mr), t->c);
     }
+    return nidx;
+}
+
+/* Draw polygon p (loops from k0, indices from off0): in the current
+   color, or (smooth) with a color at each corner from the normals vn. */
+static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
+                      int off0, const double *wp, int smooth,
+                      const unsigned long *mr, int back, int cls)
+{
+    int nl = pb->nloop[p], l, i, cnt, at, nidx;
+
+    nidx = corners(g, pb, p, k0, off0);
+    for (at = 0; smooth && at < nidx; at++)
+        rgbf(ed_gv_corner(g->cam, pb->vn + 3 * (off0 + at), back, cls,
+                          g->style, mr), g->tv[at].c);
     if (nl == 1 && ed_gv_convex(pb->v, pb->idx + off0, nidx, wp)) {
         glBegin(GL_POLYGON);
         for (at = 0; at < nidx; at++) {
@@ -504,6 +626,213 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
         gluTessEndContour(g->tess);
     }
     gluTessEndPolygon(g->tess);
+}
+
+/* ---- display lists ------------------------------------------------ */
+
+static void no_errors(void)
+{
+    int n = 0;
+
+    while (glGetError() != GL_NO_ERROR && ++n < 16)
+        ;
+}
+
+/* Polygon p's triangles in g->tri, three corners each, counter-
+   clockwise about its normal wp; its corners in g->tv, with (smooth)
+   the normals vn. */
+static void triangles(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
+                      int off0, const double *wp, int smooth)
+{
+    tvert *a, *b, *d;
+    double u[3], v[3];
+    int nl = pb->nloop[p], nidx, l, i, k, cnt, at;
+
+    nidx = corners(g, pb, p, k0, off0);
+    for (at = 0; smooth && at < nidx; at++)
+        for (k = 0; k < 3; k++)
+            g->tv[at].n[k] = (GLfloat)pb->vn[3 * (off0 + at) + k];
+    g->ntri = 0;
+    tess_og = g;
+    if (nl == 1 && ed_gv_convex(pb->v, pb->idx + off0, nidx, wp)) {
+        for (i = 1; i + 1 < nidx; i++) {
+            l_vertex(&g->tv[0]);
+            l_vertex(&g->tv[i]);
+            l_vertex(&g->tv[i + 1]);
+        }
+    } else {
+        g->nex = 0;
+        gluTessNormal(g->ltess, wp[0], wp[1], wp[2]);
+        gluTessBeginPolygon(g->ltess, NULL);
+        for (l = 0, at = 0; l < nl; l++) {
+            cnt = pb->llen[k0 + l];
+            gluTessBeginContour(g->ltess);
+            for (i = 0; i < cnt; i++, at++)
+                gluTessVertex(g->ltess, g->tv[at].p, &g->tv[at]);
+            gluTessEndContour(g->ltess);
+        }
+        gluTessEndPolygon(g->ltess);
+    }
+    for (i = 0; i + 3 <= g->ntri; i += 3) {
+        a = g->tri[i];
+        b = g->tri[i + 1];
+        d = g->tri[i + 2];
+        for (k = 0; k < 3; k++) {
+            u[k] = b->p[k] - a->p[k];
+            v[k] = d->p[k] - a->p[k];
+        }
+        if ((u[1] * v[2] - u[2] * v[1]) * wp[0] +
+            (u[2] * v[0] - u[0] * v[2]) * wp[1] +
+            (u[0] * v[1] - u[1] * v[0]) * wp[2] < 0.0) {
+            g->tri[i + 1] = d;
+            g->tri[i + 2] = b;
+        }
+    }
+}
+
+/* Send g->tri's triangles: the front (back 0) as they are, with the
+   normal wp or (smooth) the corners'; or the back, the other way
+   around, the normals turned.  *n counts the corners in this glBegin(). */
+static void emit(ed_ogl *g, int back, int lit, int smooth,
+                 const double *wp, int *n)
+{
+    const tvert *t;
+    GLfloat s = back ? -1.0f : 1.0f;
+    int i, k;
+
+    if (*n > TCHUNK) {
+        glEnd();
+        glBegin(GL_TRIANGLES);
+        *n = 0;
+    }
+    if (lit && !smooth)
+        glNormal3f(s * (GLfloat)wp[0], s * (GLfloat)wp[1],
+                   s * (GLfloat)wp[2]);
+    for (i = 0; i + 3 <= g->ntri; i += 3)
+        for (k = 0; k < 3; k++) {
+            t = g->tri[i + (back && k > 0 ? 3 - k : k)];
+            if (lit && smooth)
+                glNormal3f(s * t->n[0], s * t->n[1], s * t->n[2]);
+            glVertex3dv(t->p);
+        }
+    *n += g->ntri;
+}
+
+/* glMaterial's emission: none, or (faded) the sky's share of a face
+   outside the editing context */
+static void emission(unsigned long sky, int faded)
+{
+    GLfloat e[4];
+    int i;
+
+    rgbf(sky, e);
+    for (i = 0; i < 3; i++)
+        e[i] = faded ? e[i] * (GLfloat)ED_SW_FADE / 256.0f : 0.0f;
+    e[3] = 1.0f;
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, e);
+}
+
+/* Make L_FACES of pb in g->style: each side that may show, with its
+   base color (Shaded, Monochrome: OpenGL lights it) or its color
+   (Hidden Line).  Returns 0 if OpenGL could not keep it. */
+static int build_faces(ed_ogl *g, const ed_pbatch *pb, unsigned long sky)
+{
+    const unsigned long *mr;
+    double wp[4], pl[4];
+    GLfloat f[3];
+    int p, l, k = 0, off = 0, k0, off0, cls, side, smooth, n = 0;
+    int lit = g->style != ED_STYLE_HIDDEN, faded = 0, i;
+
+    no_errors();
+    glNewList(g->lists + L_FACES, GL_COMPILE);
+    if (lit)
+        emission(sky, 0);
+    glBegin(GL_TRIANGLES);
+    for (p = 0; p < pb->np; p++) {
+        k0 = k;
+        off0 = off;
+        for (l = 0; l < pb->nloop[p]; l++, k++)
+            off += pb->llen[k];
+        cls = pb->cls != NULL ? pb->cls[p] : 0;
+        if ((cls & (ED_FC_CULLF | ED_FC_CULLB)) ==
+            (ED_FC_CULLF | ED_FC_CULLB) ||
+            !ed_gv_plane(g->cam, pb, p, k0, off0, wp, pl))
+            continue;
+        mr = pb->mrgb != NULL ? pb->mrgb + 2 * p : NULL;
+        smooth = lit && (cls & ED_FC_SMOOTH) && pb->vn != NULL;
+        triangles(g, pb, p, k0, off0, wp, smooth);
+        if (lit && ((cls & ED_FC_FADED) != 0) != faded) {
+            faded = !faded;
+            glEnd();
+            emission(sky, faded);
+            glBegin(GL_TRIANGLES);
+            n = 0;
+        }
+        for (side = 0; side < 2; side++) {
+            if (cls & (side ? ED_FC_CULLB : ED_FC_CULLF))
+                continue;
+            if (!lit) {
+                color(ed_sw_face_rgb(pl, side, cls, g->style, mr));
+            } else {
+                rgbf(ed_sw_base(side, g->style, mr), f);
+                for (i = 0; faded && i < 3; i++)
+                    f[i] *= (GLfloat)(256 - ED_SW_FADE) / 256.0f;
+                glColor3fv(f);
+            }
+            emit(g, side, lit, smooth, wp, &n);
+        }
+    }
+    glEnd();
+    if (faded)
+        emission(sky, 0);
+    glEndList();
+    return glGetError() == GL_NO_ERROR;
+}
+
+/* the light (set_light()), from the eye's upper left */
+static void light(void)
+{
+    glEnable(GL_LIGHT0);
+    glEnable(GL_COLOR_MATERIAL);
+    glEnable(GL_LIGHTING);
+}
+
+/* Draw the model's faces pb from L_FACES, made the second frame they
+   come (not while a tool changes them at each frame) and kept while
+   they and the style stay.  Returns 0 if not drawn. */
+static int list_faces(ed_ogl *g, const ed_pbatch *pb)
+{
+    unsigned long sky = ed_sw_rgb(ED_COL_SKY);
+    int lit = g->style != ED_STYLE_HIDDEN;
+
+    if (g->lists == 0 || pb->key == 0 || pb->key == g->fbad || g->among)
+        return 0;
+    if (pb->key != g->fkey || g->style != g->fstyle || sky != g->fsky) {
+        g->fkey = 0;
+        if (pb->key != g->fseen && g->uselist < 2) {
+            g->fseen = pb->key;
+            return 0;
+        }
+        if (!build_faces(g, pb, sky)) {
+            g->fbad = pb->key;
+            return 0;
+        }
+        g->fkey = pb->key;
+        g->fstyle = g->style;
+        g->fsky = sky;
+    }
+    glFrontFace(ed_gv_ccw(g->cam) ? GL_CCW : GL_CW);
+    glCullFace(GL_BACK);
+    glEnable(GL_CULL_FACE);
+    if (lit)
+        light();
+    glCallList(g->lists + L_FACES);
+    glDisable(GL_CULL_FACE);
+    if (lit) {
+        glDisable(GL_LIGHTING);
+        glDisable(GL_COLOR_MATERIAL);
+    }
+    return 1;
 }
 
 /* polygon stipples, as r_soft.c's: dots at (0,0) and (2,2) of each
@@ -564,6 +893,10 @@ void ed_og_faces(ed_ogl *g, const ed_pbatch *pb)
         glDisable(GL_POLYGON_OFFSET_FILL);
         return;
     }
+    if (list_faces(g, pb)) {
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        return;
+    }
     c = g->cam;
     for (p = 0; p < pb->np; p++) {
         k0 = k;
@@ -614,11 +947,56 @@ void ed_og_polys(ed_ogl *g, const ed_pbatch *pb)
 
 /* ---- lines --------------------------------------------------------- */
 
+/* the edges at .. at + n - 1 of lb */
+static void send_edges(const ed_lbatch *lb, int at, int n)
+{
+    const ed_v3 *a, *b;
+    int i;
+
+    glBegin(GL_LINES);
+    for (i = 0; i < n; i++) {
+        a = &lb->v[lb->e[2 * (at + i)]];
+        b = &lb->v[lb->e[2 * (at + i) + 1]];
+        glVertex3d(a->x, a->y, a->z);
+        glVertex3d(b->x, b->y, b->z);
+    }
+    glEnd();
+}
+
+/* Draw lb from L_EDGES, as list_faces().  Returns 0 if not drawn. */
+static int list_edges(ed_ogl *g, const ed_lbatch *lb)
+{
+    int at, n;
+
+    if (g->lists == 0 || lb->key == 0 || lb->key == g->ebad)
+        return 0;
+    if (lb->key != g->ekey) {
+        g->ekey = 0;
+        if (lb->key != g->eseen && g->uselist < 2) {
+            g->eseen = lb->key;
+            return 0;
+        }
+        no_errors();
+        glNewList(g->lists + L_EDGES, GL_COMPILE);
+        for (at = 0; at < lb->ne; at += n) {
+            n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
+            send_edges(lb, at, n);
+        }
+        glEndList();
+        if (glGetError() != GL_NO_ERROR) {
+            g->ebad = lb->key;
+            return 0;
+        }
+        g->ekey = lb->key;
+    }
+    glCallList(g->lists + L_EDGES);
+    return 1;
+}
+
 int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                 void *arg)
 {
-    const ed_v3 *a, *b;
-    int i, n, at;
+    int n, at;
 
     if (lb->ne <= 0)
         return 1;
@@ -635,16 +1013,13 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
         glEnable(GL_LINE_STIPPLE);
     }
     glLineWidth(lb->width > 1 ? (GLfloat)lb->width : 1.0f);
+    if (list_edges(g, lb)) {
+        glDisable(GL_LINE_STIPPLE);
+        return 1;
+    }
     for (at = 0; at < lb->ne; at += n) {
         n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
-        glBegin(GL_LINES);
-        for (i = 0; i < n; i++) {
-            a = &lb->v[lb->e[2 * (at + i)]];
-            b = &lb->v[lb->e[2 * (at + i) + 1]];
-            glVertex3d(a->x, a->y, a->z);
-            glVertex3d(b->x, b->y, b->z);
-        }
-        glEnd();
+        send_edges(lb, at, n);
         if (poll != NULL && poll(arg)) {
             glDisable(GL_LINE_STIPPLE);
             return 0;

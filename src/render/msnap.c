@@ -663,6 +663,7 @@ int ed_ms_marks(const ed_msnap *ms, const ed_camera *c, ed_oitem *ov,
 
 void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
 {
+    static unsigned long serial;
     ed_eset *s = m->as;
     ed_m4 I;
     int i, k, nf;
@@ -755,6 +756,9 @@ void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
     ms->allf.vn = ms->anrm;
     ms->allf.xv = NULL;
     ms->allf.nxv = 0;
+    if (++serial == 0)
+        serial = 1;
+    ms->key = ms->allf.key = serial;
     for (i = 0; i < 3; i++) {
         ms->profb[i].v = ms->mesh.v;
         ms->profb[i].nv = ms->mesh.nv;
@@ -808,6 +812,7 @@ void ed_ms_attach(ed_msnap *ms, ed_scene *scn, int show_hidden)
     int k = 0;
 
     ed_scn_set_mesh(scn, &ms->mesh);
+    scn->mkey = ms->key;
     scn->ef = ms->ef;
     scn->xb[k++] = &ms->dimb;
     scn->xb[k++] = &ms->profb[1];

@@ -36,12 +36,10 @@ static int zrange(const ed_camera *c, const ed_v3 *v, int n, double *z0,
     return have;
 }
 
-void ed_gv_matrix(const ed_camera *c, double nz, double fz, double m[16])
+static void projection(const ed_camera *c, double nz, double fz,
+                       double p[4][4])
 {
-    double p[4][4];
-    int i, j, k;
-
-    memset(p, 0, sizeof p);
+    memset(p, 0, 16 * sizeof p[0][0]);
     if (!c->ortho) {
         /* x, y as camera.c (y down); depth 1 - 2 nz / z: -1 at nz */
         p[0][0] = 2.0 * c->focal / c->w;
@@ -56,11 +54,34 @@ void ed_gv_matrix(const ed_camera *c, double nz, double fz, double m[16])
         p[2][3] = -2.0 * nz / (fz - nz) - 1.0;
         p[3][3] = 1.0;
     }
+}
+
+void ed_gv_matrix(const ed_camera *c, double nz, double fz, double m[16])
+{
+    double p[4][4];
+    int i, j, k;
+
+    projection(c, nz, fz, p);
     for (i = 0; i < 4; i++)
         for (j = 0; j < 4; j++) {
             m[4 * j + i] = 0.0;
             for (k = 0; k < 4; k++)
                 m[4 * j + i] += p[i][k] * c->view.m[k][j];
+        }
+}
+
+void ed_gv_split(const ed_camera *c, double nz, double fz, double p[16],
+                 double v[16])
+{
+    double q[4][4];
+    int i, j;
+
+    projection(c, nz, fz, q);
+    /* z turned over in both: p v stays the same */
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++) {
+            p[4 * j + i] = j == 2 ? -q[i][j] : q[i][j];
+            v[4 * j + i] = i == 2 ? -c->view.m[i][j] : c->view.m[i][j];
         }
 }
 
@@ -175,6 +196,14 @@ int ed_gv_culled(int cls, int back, int among)
 int ed_gv_back(const ed_camera *c, const double pl[4])
 {
     return c->ortho ? pl[2] > 0.0 : pl[3] > 0.0;
+}
+
+int ed_gv_ccw(const ed_camera *c)
+{
+    /* seen along fwd with x right and y up, a front goes counter-
+       clockwise if (right, up, fwd) is left-handed (as the eye sees it)
+       and clockwise if not; ed_gv_matrix() turns y over once more */
+    return ed_v3_dot(ed_v3_cross(c->right, c->up), c->fwd) > 0.0;
 }
 
 unsigned long ed_gv_corner(const ed_camera *c, const double *vn, int back,

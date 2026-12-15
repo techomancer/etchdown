@@ -65,7 +65,7 @@ static const unsigned long rgb_of[ED_NCOL] = {
 #define SKY_TOP     0x9DBEDFUL
 #define SKY_HORIZON 0xE3ECF3UL
 #define FACE_FRONT  0xFFFFFFUL
-#define AMBIENT     0.5         /* light on a face turned from the light */
+#define AMBIENT     ED_SW_AMBIENT  /* on a face turned from the light */
 
 /* to the light, in view space (x right, y up, z away): upper left,
    from the viewer's side */
@@ -937,9 +937,11 @@ static unsigned long lit(unsigned long base, double light_k, int cls)
     if (b > 255)
         b = 255;
     if (cls & ED_FC_FADED) {            /* 0.6 of the way to the sky */
-        r = (r * 102 + (int)((sky >> 16) & 0xFF) * 154) >> 8;
-        g = (g * 102 + (int)((sky >> 8) & 0xFF) * 154) >> 8;
-        b = (b * 102 + (int)(sky & 0xFF) * 154) >> 8;
+        r = (r * (256 - ED_SW_FADE) +
+             (int)((sky >> 16) & 0xFF) * ED_SW_FADE) >> 8;
+        g = (g * (256 - ED_SW_FADE) +
+             (int)((sky >> 8) & 0xFF) * ED_SW_FADE) >> 8;
+        b = (b * (256 - ED_SW_FADE) + (int)(sky & 0xFF) * ED_SW_FADE) >> 8;
     }
     return ((unsigned long)r << 16) | ((unsigned long)g << 8) |
            (unsigned long)b;
@@ -992,6 +994,18 @@ unsigned long ed_sw_corner_rgb(const double n[3], int back, int cls,
                                int style, const unsigned long *mrgb)
 {
     return lit(side_base(back, style, mrgb), light_on(n, back), cls);
+}
+
+void ed_sw_light(double l[3])
+{
+    l[0] = light[0];
+    l[1] = light[1];
+    l[2] = light[2];
+}
+
+unsigned long ed_sw_base(int back, int style, const unsigned long *mrgb)
+{
+    return side_base(back, style, mrgb);
 }
 
 /* The paints of a smooth face of color base, from the least light

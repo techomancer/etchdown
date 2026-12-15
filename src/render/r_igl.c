@@ -4,15 +4,20 @@
  * in an X window (the "mixed model": GLXgetconfig, GLXlink).  Built
  * with ED_HAVE_IGL in place of ED_HAVE_OGL.
  *
- * As r_ogl.c: one matrix (glview.c) maps the world to clip space, y
- * turned over; the faces, culled and colored as r_soft.c colors them,
+ * As r_ogl.c: the view and projection (glview.c) map the world to clip
+ * space, y turned over; the faces, culled and colored as r_soft.c colors them,
  * go into the window's back buffer, which is never shown, and end()
  * reads it into the view's image.  IRIS GL has no polygon offset, so
  * the faces get the far part of the depth range and the lines and dots
  * the near part (lsetdepth): an edge is a little nearer than its faces.
  * It has no tessellator: a face with holes or not convex is cut into
  * triangles (ed_g_tri).
+ *
+ * Display lists as r_ogl.c's, in IRIS GL objects: the model's faces
+ * and edges go into an object the second frame they come unchanged;
+ * IRIS GL culls the sides turned away and lights the faces.
  */
+#include <stdlib.h>
 #include <string.h>
 #include "port/ed_port.h"
 #include "render/r_ogl.h"
@@ -34,6 +39,8 @@
 enum { IDLE, BEGUN, DRAWING };
 enum { PAT_DOTS = 1, PAT_CHECK = 2 };          /* defpattern() */
 enum { LS_DOT = 1, LS_DASH = 2 };              /* deflinestyle() */
+enum { MAT_PLAIN = 1, MAT_FADED = 2 };         /* lmdef() */
+enum { L_FACES, L_EDGES, NLIST };              /* the objects */
 
 struct ed_ogl {
     Display         *dpy;
@@ -58,6 +65,11 @@ struct ed_ogl {
                                    byte read back */
     unsigned long    lut[3][256];   /* byte read back -> image bits */
     char             name[96];
+    /* display lists (objects), as r_ogl.c's */
+    Object           obj[NLIST];    /* 0: none */
+    int              uselist;   /* 0 never, 1 a key seen twice, 2 at once */
+    unsigned long    fkey, fsky, fseen, ekey, eseen;
+    int              fstyle;
 };
 
 static const Matrix ident = {
@@ -133,6 +145,37 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
     return (VisualID)arg(cf, GLX_VISUAL);
 }
 
+/* IRIS GL's light as r_soft.c's, in the eye's space (ed_sw_light), on
+   the colors c3f() gives (lmcolor LMC_AD): the light model's ambient
+   light, ED_SW_AMBIENT of the color, and one light, the rest of it */
+static void set_light(void)
+{
+    static float lm[] = {
+        AMBIENT, 0.0f, 0.0f, 0.0f, LOCALVIEWER, 0.0f, TWOSIDE, 0.0f, LMNULL
+    };
+    static float lt[] = {
+        LCOLOR, 0.0f, 0.0f, 0.0f, AMBIENT, 0.0f, 0.0f, 0.0f,
+        POSITION, 0.0f, 0.0f, 1.0f, 0.0f, LMNULL
+    };
+    static float mt[] = {
+        SPECULAR, 0.0f, 0.0f, 0.0f, EMISSION, 0.0f, 0.0f, 0.0f, LMNULL
+    };
+    double l[3];
+    int i;
+
+    ed_sw_light(l);
+    l[2] = -l[2];       /* ed_gv_split()'s eye: z toward the eye */
+    for (i = 1; i <= 3; i++) {
+        lm[i] = (float)ED_SW_AMBIENT;
+        lt[i] = (float)(1.0 - ED_SW_AMBIENT);
+        lt[8 + i] = (float)l[i - 1];
+    }
+    lmdef(DEFLMODEL, 1, 0, lm);
+    lmdef(DEFLIGHT, 1, 0, lt);
+    lmdef(DEFMATERIAL, MAT_PLAIN, 0, mt);
+    lmdef(DEFMATERIAL, MAT_FADED, 0, mt);
+}
+
 ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
                    size_t n)
 {
@@ -140,6 +183,7 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     XWindowAttributes wa;
     GLXconfig *cf, *we;
     char ver[64];
+    const char *s;
     ed_ogl *g;
     int r;
 
@@ -189,6 +233,12 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     deflinestyle(LS_DOT, 0xAAAA);
     deflinestyle(LS_DASH, 0xF0F0);
     lsrepeat(1);
+    set_light();
+    lmbind(LMODEL, 1);
+    s = getenv("ETCHDOWN_GLLIST");      /* (a test: 0 never, 1 at once) */
+    g->uselist = s == NULL ? 1 : strcmp(s, "0") == 0 ? 0 : 2;
+    for (r = 0; g->uselist > 0 && r < NLIST; r++)
+        g->obj[r] = genobj();
     memset(ver, 0, sizeof ver);
     gversion(ver);
     g->soft = !board_draws(ver);
@@ -208,8 +258,13 @@ int ed_og_soft(const ed_ogl *g)
 
 void ed_og_close(ed_ogl *g)
 {
+    int i;
+
     if (g == NULL)
         return;
+    for (i = 0; i < NLIST; i++)
+        if (g->obj[i] != 0)
+            delobj(g->obj[i]);
     GLXunlink(g->dpy, g->win);
     ed_free(g->pt);
     ed_free(g->pc);
@@ -321,19 +376,22 @@ static void probe(ed_ogl *g)
    or NULL for none). */
 static void start(ed_ogl *g, const ed_pbatch *pb)
 {
-    double nz, fz, d[16];
+    double nz, fz, p[16], v[16];
     Matrix m;
     int i;
 
     g->among = ed_gv_range(g->cam, pb, &nz, &fz);
-    ed_gv_matrix(g->cam, nz, fz, d);
+    /* the view in MVIEWING: lighting is done in the eye's space */
+    ed_gv_split(g->cam, nz, fz, p, v);
     for (i = 0; i < 16; i++)
-        m[i / 4][i % 4] = (float)d[i];
+        m[i / 4][i % 4] = (float)p[i];
     mmode(MPROJECTION);
     /* through void *: IRIX 5's cc takes no cast to const Matrix */
     loadmatrix((void *)m);
     mmode(MVIEWING);
-    loadmatrix(ident);
+    for (i = 0; i < 16; i++)
+        m[i / 4][i % 4] = (float)v[i];
+    loadmatrix((void *)m);
     zbuffer(TRUE);
     g->state = DRAWING;
 }
@@ -383,13 +441,12 @@ static void vtx(const ed_v3 *p)
     v3d(d);
 }
 
-/* Draw polygon p (loops from k0, indices from off0): in the current
-   color, or (smooth) with a color at each corner from the normals vn. */
-static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
-                      int off0, const double *wp, int smooth,
-                      const unsigned long *mr, int back, int cls)
+/* The corners of a polygon of nl loops (from k0, indices from off0)
+   in g->pt, with room in pc and tri.  Returns how many. */
+static int points(ed_ogl *g, const ed_pbatch *pb, int k0, int nl,
+                  int off0)
 {
-    int nl = pb->nloop[p], l, nidx = 0, nt, i, j, k;
+    int l, nidx = 0, i;
 
     for (l = 0; l < nl; l++)
         nidx += pb->llen[k0 + l];
@@ -403,12 +460,23 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
                                            sizeof *g->pc);
         g->tri = (int *)ed_malloc((size_t)g->cappt * 3 * sizeof *g->tri);
     }
-    for (i = 0; i < nidx; i++) {
+    for (i = 0; i < nidx; i++)
         g->pt[i] = pb->v[pb->idx[off0 + i]];
-        if (smooth)
-            g->pc[i] = abgr(ed_gv_corner(g->cam, pb->vn + 3 * (off0 + i),
-                                         back, cls, g->style, mr));
-    }
+    return nidx;
+}
+
+/* Draw polygon p (loops from k0, indices from off0): in the current
+   color, or (smooth) with a color at each corner from the normals vn. */
+static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
+                      int off0, const double *wp, int smooth,
+                      const unsigned long *mr, int back, int cls)
+{
+    int nl = pb->nloop[p], nidx, nt, i, j, k;
+
+    nidx = points(g, pb, k0, nl, off0);
+    for (i = 0; smooth && i < nidx; i++)
+        g->pc[i] = abgr(ed_gv_corner(g->cam, pb->vn + 3 * (off0 + i),
+                                     back, cls, g->style, mr));
     if (smooth)
         shademodel(GOURAUD);
     if (nl == 1 && nidx <= MAXV &&
@@ -436,6 +504,188 @@ static void send_poly(ed_ogl *g, const ed_pbatch *pb, int p, int k0,
     }
     if (smooth)
         shademodel(FLAT);
+}
+
+/* ---- display lists ------------------------------------------------ */
+
+/* > 0: the n points p go counter-clockwise about wp */
+static double turn(const ed_v3 *p, int n, const double *wp)
+{
+    double x = 0.0, y = 0.0, z = 0.0;
+    int i;
+
+    for (i = 0; i < n; i++) {
+        const ed_v3 *a = &p[i], *b = &p[(i + 1) % n];
+
+        x += (a->y - b->y) * (a->z + b->z);
+        y += (a->z - b->z) * (a->x + b->x);
+        z += (a->x - b->x) * (a->y + b->y);
+    }
+    return x * wp[0] + y * wp[1] + z * wp[2];
+}
+
+/* corner k of polygon p: (lit, smooth) its normal, turned on the back */
+static void corner(ed_ogl *g, const ed_pbatch *pb, int off0, int k,
+                   int smooth, int back)
+{
+    float nv[3];
+    int i;
+
+    if (smooth) {
+        for (i = 0; i < 3; i++)
+            nv[i] = (float)(back ? -pb->vn[3 * (off0 + k) + i]
+                                 : pb->vn[3 * (off0 + k) + i]);
+        n3f(nv);
+    }
+    vtx(&g->pt[k]);
+}
+
+/* the material a face's sides are lit in: plain, or faded (glowing
+   ED_SW_FADE / 256 of the sky, the color c3f() gives cut to the rest) */
+static void material(int faded)
+{
+    lmbind(MATERIAL, faded ? MAT_FADED : MAT_PLAIN);
+    lmcolor(LMC_AD);
+}
+
+/* Make object L_FACES of pb in g->style: each side that may show,
+   turned to that side, with its base color (Shaded, Monochrome: IRIS GL
+   lights it) or its color (Hidden Line). */
+static void build_faces(ed_ogl *g, const ed_pbatch *pb, unsigned long sky)
+{
+    static float em[] = { EMISSION, 0.0f, 0.0f, 0.0f, LMNULL };
+    const unsigned long *mr;
+    unsigned long rgb;
+    double wp[4], pl[4];
+    float f[3];
+    int p, l, k = 0, off = 0, k0, off0, cls, side, smooth, i, j, nt;
+    int nl, nidx, convex, rev, lit = g->style != ED_STYLE_HIDDEN, faded = 0;
+
+    if (lit) {
+        for (i = 0; i < 3; i++)
+            em[i + 1] = (float)((sky >> (16 - 8 * i)) & 0xFFUL) / 255.0f *
+                        (float)ED_SW_FADE / 256.0f;
+        lmdef(DEFMATERIAL, MAT_FADED, 0, em);
+    }
+    makeobj(g->obj[L_FACES]);
+    if (lit)
+        material(0);
+    for (p = 0; p < pb->np; p++) {
+        k0 = k;
+        off0 = off;
+        nl = pb->nloop[p];
+        for (l = 0; l < nl; l++, k++)
+            off += pb->llen[k];
+        cls = pb->cls != NULL ? pb->cls[p] : 0;
+        if ((cls & (ED_FC_CULLF | ED_FC_CULLB)) ==
+            (ED_FC_CULLF | ED_FC_CULLB) ||
+            !ed_gv_plane(g->cam, pb, p, k0, off0, wp, pl))
+            continue;
+        mr = pb->mrgb != NULL ? pb->mrgb + 2 * p : NULL;
+        smooth = lit && (cls & ED_FC_SMOOTH) && pb->vn != NULL;
+        nidx = points(g, pb, k0, nl, off0);
+        convex = nl == 1 && nidx <= MAXV &&
+                 ed_gv_convex(pb->v, pb->idx + off0, nidx, wp);
+        nt = 0;
+        rev = 0;
+        if (convex)
+            rev = turn(g->pt, nidx, wp) < 0.0;
+        else
+            nt = ed_g_tri(g->pt, pb->llen + k0, nl,
+                          ed_v3_make(wp[0], wp[1], wp[2]), g->tri);
+        if (lit && ((cls & ED_FC_FADED) != 0) != faded) {
+            faded = !faded;
+            material(faded);
+        }
+        for (side = 0; side < 2; side++) {
+            if (cls & (side ? ED_FC_CULLB : ED_FC_CULLF))
+                continue;
+            if (!lit) {
+                cpack(abgr(ed_sw_face_rgb(pl, side, cls, g->style, mr)));
+            } else {
+                rgb = ed_sw_base(side, g->style, mr);
+                for (i = 0; i < 3; i++)
+                    f[i] = (float)((rgb >> (16 - 8 * i)) & 0xFFUL) /
+                           255.0f * (faded ? (float)(256 - ED_SW_FADE) /
+                                             256.0f : 1.0f);
+                c3f(f);
+                if (!smooth) {
+                    for (i = 0; i < 3; i++)
+                        f[i] = (float)(side ? -wp[i] : wp[i]);
+                    n3f(f);
+                }
+            }
+            if (convex) {
+                /* forward when the loop turns the side's way */
+                bgnpolygon();
+                for (i = 0; i < nidx; i++)
+                    corner(g, pb, off0, rev != side ? nidx - 1 - i : i,
+                           smooth, side);
+                endpolygon();
+                continue;
+            }
+            for (i = 0; i < nt; i++) {
+                bgnpolygon();
+                for (j = 0; j < 3; j++)
+                    corner(g, pb, off0,
+                           g->tri[3 * i + (side && j > 0 ? 3 - j : j)],
+                           smooth, side);
+                endpolygon();
+            }
+        }
+    }
+    if (lit)
+        material(0);
+    closeobj();
+}
+
+/* the light, from the eye's upper left: bound with MVIEWING at I, it
+   stays in the eye's space */
+static void light(void)
+{
+    pushmatrix();
+    loadmatrix(ident);
+    lmbind(LIGHT0, 1);
+    popmatrix();
+}
+
+/* Draw the model's faces pb from L_FACES, as r_ogl.c's list_faces().
+   Returns 0 if not drawn. */
+static int list_faces(ed_ogl *g, const ed_pbatch *pb)
+{
+    unsigned long sky = ed_sw_rgb(ED_COL_SKY);
+    int lit = g->style != ED_STYLE_HIDDEN;
+
+    if (g->obj[L_FACES] == 0 || pb->key == 0 || g->among)
+        return 0;
+    if (pb->key != g->fkey || g->style != g->fstyle || sky != g->fsky) {
+        g->fkey = 0;
+        if (pb->key != g->fseen && g->uselist < 2) {
+            g->fseen = pb->key;
+            return 0;
+        }
+        build_faces(g, pb, sky);
+        g->fkey = pb->key;
+        g->fstyle = g->style;
+        g->fsky = sky;
+    }
+    /* the window's y goes up: a side turned away goes the other way */
+    if (ed_gv_ccw(g->cam))
+        backface(TRUE);
+    else
+        frontface(TRUE);
+    shademodel(GOURAUD);
+    if (lit)
+        light();
+    callobj(g->obj[L_FACES]);
+    if (lit) {
+        lmbind(MATERIAL, 0);
+        lmcolor(LMC_COLOR);
+    }
+    shademodel(FLAT);
+    backface(FALSE);
+    frontface(FALSE);
+    return 1;
 }
 
 /* the scale figure (a later faces() of the frame): see-through, every
@@ -480,6 +730,8 @@ void ed_og_faces(ed_ogl *g, const ed_pbatch *pb)
         more_faces(g, pb);
         return;
     }
+    if (list_faces(g, pb))
+        return;
     c = g->cam;
     for (p = 0; p < pb->np; p++) {
         k0 = k;
@@ -530,10 +782,43 @@ void ed_og_polys(ed_ogl *g, const ed_pbatch *pb)
 
 /* ---- lines --------------------------------------------------------- */
 
+/* the edges at .. at + n - 1 of lb */
+static void send_edges(const ed_lbatch *lb, int at, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        bgnline();
+        vtx(&lb->v[lb->e[2 * (at + i)]]);
+        vtx(&lb->v[lb->e[2 * (at + i) + 1]]);
+        endline();
+    }
+}
+
+/* Draw lb from L_EDGES, as list_faces().  Returns 0 if not drawn. */
+static int list_edges(ed_ogl *g, const ed_lbatch *lb)
+{
+    if (g->obj[L_EDGES] == 0 || lb->key == 0)
+        return 0;
+    if (lb->key != g->ekey) {
+        g->ekey = 0;
+        if (lb->key != g->eseen && g->uselist < 2) {
+            g->eseen = lb->key;
+            return 0;
+        }
+        makeobj(g->obj[L_EDGES]);
+        send_edges(lb, 0, lb->ne);
+        closeobj();
+        g->ekey = lb->key;
+    }
+    callobj(g->obj[L_EDGES]);
+    return 1;
+}
+
 int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                 void *arg)
 {
-    int i, n, at;
+    int n, at;
 
     if (lb->ne <= 0)
         return 1;
@@ -546,14 +831,14 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
     setlinestyle(lb->dash == ED_DASH_SOLID ? 0
                  : lb->dash == ED_DASH_DOT ? LS_DOT : LS_DASH);
     linewidth((short)(lb->width > 1 ? lb->width : 1));
+    if (list_edges(g, lb)) {
+        setlinestyle(0);
+        linewidth(1);
+        return 1;
+    }
     for (at = 0; at < lb->ne; at += n) {
         n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
-        for (i = 0; i < n; i++) {
-            bgnline();
-            vtx(&lb->v[lb->e[2 * (at + i)]]);
-            vtx(&lb->v[lb->e[2 * (at + i) + 1]]);
-            endline();
-        }
+        send_edges(lb, at, n);
         if (poll != NULL && poll(arg)) {
             setlinestyle(0);
             linewidth(1);

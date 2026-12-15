@@ -68,6 +68,9 @@ typedef struct {
                                faces() batch that meet there (-1: not
                                two), or NULL: an edge between two faces
                                that are not drawn is not drawn */
+    unsigned long key;      /* 0, or a number that stays the same while
+                               the batch does: a backend may keep what
+                               it made of it (an OpenGL list) */
 } ed_lbatch;
 
 /* World-space polygons, each one or more loops (outer first, holes
@@ -95,6 +98,7 @@ typedef struct {
                                    Shaded), or NULL: the defaults */
     const ed_v3 *xv;            /* more points for the depth range only */
     int          nxv;
+    unsigned long key;          /* as ed_lbatch.key (xv may change) */
 } ed_pbatch;
 
 /* Background: rows above horizon are sky, the rest ground. */
