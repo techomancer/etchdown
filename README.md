@@ -25,10 +25,3 @@ IRIX 5.3
 | Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.
-
-## Build
-
-```
-make hpux9        # "make" alone lists the other platforms
-./etchdown
-```
