@@ -25,3 +25,22 @@ IRIX 5.3
 | Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.
+
+## FAQ
+
+### Is EtchDown reverse-engineered SketchUp?
+
+No. It is new code, written from scratch. It only looks and works like SketchUp.
+
+### Does the SketchUp company have a patent on this?
+
+The push/pull patent, [US 6,628,279](https://patents.google.com/patent/US6628279B1/en), expired on 2021-05-06.
+Some later SketchUp patents are still in force. EtchDown does not use what they claim.
+
+### Does it open .skp files?
+
+No. Import STL. Export STL, 3MF or OBJ.
+
+### Will it run on modern operating systems?
+
+No. It is made for vintage Unix workstations. On Linux with X11 and Motif, you can build it yourself: `make linux`.
