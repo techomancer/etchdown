@@ -54,8 +54,9 @@ int ed_vis_layer(const ed_ovl *ovl, int n, VisualID id)
 static int rank(const XVisualInfo *v)
 {
     switch (v->class) {
-    case TrueColor:
-        return v->depth >= 24 ? 100 : (v->depth >= 12 ? 90 : 50);
+    case TrueColor:     /* 24 before 30: our colors have 8 bits each */
+        return v->depth == 24 ? 100 : v->depth > 24 ? 95 :
+               (v->depth >= 12 ? 90 : 50);
     case PseudoColor:
         return v->depth == 8 ? 80 : 60;
     case DirectColor:

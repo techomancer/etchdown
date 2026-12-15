@@ -252,6 +252,14 @@ static int hard_visual(Display *dpy, int scr, XVisualInfo *vi)
     return hard;
 }
 
+/* how well a visual of depth d fits: 24 bits best (our colors have 8
+   a channel: a 30-bit visual gains nothing), then deeper, then less
+   deep */
+static int fit(int d)
+{
+    return d == 24 ? 1000 : d > 24 ? 500 - d : d;
+}
+
 VisualID ed_og_visual(Display *dpy, int scr, int hard)
 {
     XVisualInfo tmpl, *vi;
@@ -271,7 +279,8 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
             best = i;
     for (i = 0; i < n && best < 0; i++)
         if (usable(dpy, &vi[i], &z) &&
-            (vi[i].depth > bd || (vi[i].depth == bd && z > bz))) {
+            (fit(vi[i].depth) > fit(bd) ||
+             (vi[i].depth == bd && z > bz))) {
             bd = vi[i].depth;
             bz = z;
             id = vi[i].visualid;
@@ -1049,6 +1058,17 @@ static int low_bit(unsigned long m, int *bits)
     return s;
 }
 
+/* the 8-bit color value v in n bits: n < 8 drops low bits, n > 8 (a
+   30-bit visual has 10) copies the high ones down, so 255 is all ones */
+static unsigned long widen(unsigned v, int n)
+{
+    if (n <= 8)
+        return v >> (8 - n);
+    if (n >= 16)
+        return (unsigned long)v << (n - 8);
+    return (unsigned long)v << (n - 8) | v >> (16 - n);
+}
+
 /* 1: img's pixels are 0 R G B in memory (32 bits, 8 a color, the high
    byte first): OpenGL's R G B A bytes, one byte on, are its pixels */
 static int rgb_order(const XImage *img)
@@ -1084,9 +1104,9 @@ static void read_direct(XImage *img, int w, int h)
 void ed_og_end(ed_ogl *g, XImage *img)
 {
     const unsigned char *s;
-    unsigned long pix;
+    unsigned long pix, lut[3][256];
     size_t need;
-    int w, h, x, y, rs, gs, bs, rn, gn, bn, bpp;
+    int w, h, x, y, i, v, sh, n, bpp;
     char *row;
 
     if (g->state == IDLE)
@@ -1108,18 +1128,20 @@ void ed_og_end(ed_ogl *g, XImage *img)
     }
     glFinish();
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g->rb);
-    rs = low_bit(img->red_mask, &rn);
-    gs = low_bit(img->green_mask, &gn);
-    bs = low_bit(img->blue_mask, &bn);
+    /* each byte read back to its bits of the image's pixel */
+    for (i = 0; i < 3; i++) {
+        sh = low_bit(i == 0 ? img->red_mask : i == 1 ? img->green_mask
+                                                  : img->blue_mask, &n);
+        for (v = 0; v < 256; v++)
+            lut[i][v] = widen((unsigned)v, n) << sh;
+    }
     bpp = img->bits_per_pixel;
     /* row 0 read back is the top row: ed_gv_matrix() turned y over */
     for (y = 0; y < h; y++) {
         s = g->rb + (size_t)y * (size_t)w * 4;
         row = img->data + (long)y * img->bytes_per_line;
         for (x = 0; x < w; x++, s += 4) {
-            pix = ((unsigned long)(s[0] >> (8 - rn)) << rs) |
-                  ((unsigned long)(s[1] >> (8 - gn)) << gs) |
-                  ((unsigned long)(s[2] >> (8 - bn)) << bs);
+            pix = lut[0][s[0]] | lut[1][s[1]] | lut[2][s[2]];
             /* r_xwire.c keeps the image in the host's byte order */
             if (bpp == 32)
                 ((ed_u32 *)row)[x] = (ed_u32)pix;

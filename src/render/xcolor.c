@@ -334,6 +334,17 @@ static void lut_grow(ed_xpal *p, long r, long g, long b)
     lut_take(p, i);
 }
 
+/* the 8-bit color value v in n bits: n < 8 drops low bits, n > 8 (a
+   30-bit visual has 10) copies the high ones down, so 255 is all ones */
+static unsigned long widen(int v, int n)
+{
+    if (n <= 8)
+        return (unsigned long)v >> (8 - n);
+    if (n >= 16)
+        return (unsigned long)v << (n - 8);
+    return (unsigned long)v << (n - 8) | (unsigned long)v >> (16 - n);
+}
+
 static int low_bit(unsigned long m, int *bits)
 {
     int s = 0, n = 0;
@@ -374,9 +385,8 @@ void ed_xc_paint(void *ctx, unsigned long rgb, ed_paint *out)
             p->bs = low_bit(p->visual->blue_mask, &p->bn);
             p->shifts = 1;
         }
-        pix = ((unsigned long)(r >> (8 - p->rn)) << p->rs) |
-              ((unsigned long)(g >> (8 - p->gn)) << p->gs) |
-              ((unsigned long)(b >> (8 - p->bn)) << p->bs);
+        pix = widen(r, p->rn) << p->rs | widen(g, p->gn) << p->gs |
+              widen(b, p->bn) << p->bs;
         for (i = 0; i < 16; i++)
             out->p[i] = (ed_u32)pix;
         return;
