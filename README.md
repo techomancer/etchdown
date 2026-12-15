@@ -2,9 +2,11 @@
 
 A SketchUp look alike 3D modeler for Vintage Unix Workstations. With focus on 3D printing. STL support. Use your vintage CAD workstation for modern 3D modeling!
 
-| HP-UX 9 | AIX 4.3.3 | IRIX 6.5 |
-|---|---|---|
-| ![HP-UX 9](img/hpux.png) | ![AIX 4.3.3](img/aix.png) | ![IRIX 6.5](img/irix.png) |
+![HP-UX 9](img/hpux.png)
+
+![AIX 4.3.3](img/aix.png)
+
+![IRIX 6.5](img/irix.png)
 
 ## Platforms
 
