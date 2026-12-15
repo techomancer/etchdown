@@ -3,6 +3,9 @@
 #   make hpux9      build on HP-UX 9 with gcc
 #   make hpux9pex   the same, with PEX 5.1 faces (needs the PEX5 files)
 #   make hpux10     HP-UX 10.20 and 11.x, gcc
+#   make hpux10pex  the same, with PEX 5.1 faces
+#   make hpux10gl   the same, with OpenGL faces (HP's /opt/graphics/OpenGL)
+#   make hpux10phigs  the same, with HP-PHIGS faces (/opt/graphics/phigs)
 #   make hpux11     HP-UX 11.x, 64-bit gcc (hppa64)
 #   make hpux11gl   the same, with OpenGL faces (HP's /opt/graphics/OpenGL)
 #   make aix3       AIX 3.2, gcc 2.x
@@ -34,7 +37,8 @@ SHELL = /bin/sh
 
 all:
 	@echo "usage: make <platform>"
-	@echo "       platforms: hpux9 hpux9pex hpux10 hpux11 hpux11gl"
+	@echo "       platforms: hpux9 hpux9pex hpux10 hpux10pex hpux10gl"
+	@echo "                  hpux10phigs hpux11 hpux11gl"
 	@echo "                  aix3 aix3gl aix3igl aix4 aix4gl aix4igl"
 	@echo "                  irix4 irix4gl irix5 irix5gl"
 	@echo "                  irix6 irix6gl"
@@ -46,12 +50,18 @@ hpux9 hpux10 hpux11 aix3 aix4 irix4 irix5 irix6 osf1 sunos4 linux:
 	cat config/$@.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
-hpux9pex:
-	cat config/hpux9.mk config/pex.mk config/rules.mk > build.mk
+hpux9pex hpux10pex:
+	cat config/`basename $@ pex`.mk config/pex.mk config/rules.mk \
+	    > build.mk
 	$(MAKE) -f build.mk all
 
-hpux11gl:
-	cat config/hpux11.mk config/hpgl.mk config/rules.mk > build.mk
+hpux10gl hpux11gl:
+	cat config/`basename $@ gl`.mk config/hpgl.mk config/rules.mk \
+	    > build.mk
+	$(MAKE) -f build.mk all
+
+hpux10phigs:
+	cat config/hpux10.mk config/phigs.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
 irix6gl:

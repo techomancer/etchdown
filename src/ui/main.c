@@ -23,7 +23,9 @@ static void usage(void)
            "  -gl, -nogl      faces drawn by OpenGL, or not; the\n"
            "                  default: OpenGL where it has hardware\n"
            "  -pex, -nopex    faces drawn by PEX, or not; the default:\n"
-           "                  PEX on 12-bit or deeper boards\n");
+           "                  PEX on 12-bit or deeper boards\n"
+           "  -phigs, -nophigs  faces drawn by HP-PHIGS, or not; the\n"
+           "                  default: as PEX\n");
     printf("  -probe          report display, visuals, extensions, input\n"
            "  -visual <id>    viewport visual: \"default\" or an id (0x23)\n"
            "  -v              verbose: print the visual and the scene\n"
@@ -40,6 +42,7 @@ int main(int argc, char **argv)
     memset(&app, 0, sizeof app);
     app.pex = -1;               /* the usePex resource decides */
     app.ogl = -1;               /* ... and useOpenGL */
+    app.phigs = -1;             /* ... and usePhigs */
 
     /* Take out EtchDown's own options; Xt parses what is left. */
     for (i = 1, j = 1; i < argc; i++) {
@@ -63,6 +66,10 @@ int main(int argc, char **argv)
             app.pex = ED_HW_ON;
         } else if (strcmp(argv[i], "-nopex") == 0) {
             app.pex = ED_HW_OFF;
+        } else if (strcmp(argv[i], "-phigs") == 0) {
+            app.phigs = ED_HW_ON;
+        } else if (strcmp(argv[i], "-nophigs") == 0) {
+            app.phigs = ED_HW_OFF;
         } else if (strcmp(argv[i], "-gl") == 0) {
             app.ogl = ED_HW_ON;
         } else if (strcmp(argv[i], "-nogl") == 0) {

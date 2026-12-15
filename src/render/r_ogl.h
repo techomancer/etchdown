@@ -4,9 +4,11 @@
  * Hidden Line, Shaded and Monochrome on a display with GLX: OpenGL
  * draws the sky, the faces, the hatching of selected faces, the scale
  * figure and the lines, with the board's depth buffer, into the back
- * buffer of the viewport window, which is never shown.  end() reads the
- * picture into r_xwire.c's image of the view, where the CPU path draws
- * its frames; overlays are added as always.  The colors come from
+ * buffer of the viewport window.  end() reads the picture into
+ * r_xwire.c's image of the view, where the CPU path draws its frames;
+ * overlays are added as always.  Where reading back is slow (250 ms on
+ * HP's VISUALIZE-FXE), end() shows the back buffer instead, and
+ * r_xwire.c draws the overlays on the window.  The colors come from
  * r_soft.c, so both look the same.
  *
  * The viewport needs a TrueColor visual that OpenGL draws in, with a
@@ -45,6 +47,11 @@ const char *ed_og_name(const ed_ogl *g);
    Indy's XL), no faster than r_soft.c. */
 int ed_og_soft(const ed_ogl *g);
 
+/* 1: end() shows the frames in the window (the buffers swap), as
+   reading them back is slow here; 0: it reads them into an image.  It
+   changes only in end(). */
+int ed_og_shows(const ed_ogl *g);
+
 /* One frame: begin(), the sky and ground in bands of rows y0 .. y1 - 1
    (0xRRGGBB), the batches, end().  A frame that stops early (new input)
    needs no end(). */
@@ -55,7 +62,9 @@ void ed_og_polys(ed_ogl *g, const ed_pbatch *pb);
 /* returns 0 when poll(arg) says new input waits */
 int  ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                  void *arg);
-/* the picture into img (as big as the view, the window's format) */
+/* the picture into img (as big as the view, the window's format); with
+   ed_og_shows(), img is NULL, and drawing on the window then draws on
+   the picture */
 void ed_og_end(ed_ogl *g, XImage *img);
 
 void ed_og_close(ed_ogl *g);

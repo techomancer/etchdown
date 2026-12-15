@@ -3,13 +3,19 @@
 # too: make -f build.mk CC=c89 OPT='-O +Onolimit' WARN= \
 #   XINC='-I/usr/include/X11R6 -I/usr/include/Motif1.2' all
 
+# Faces by the graphics board: PEXDEFS, PEXINC, PEXLIBS, PEXSYS from
+# config/pex.mk ("make hpux10pex"); OGLDEFS, OGLINC, OGLLIBS from
+# config/hpgl.mk ("make hpux10gl"); PHDEFS, PHINC, PHLIBS, PHSYS from
+# config/phigs.mk ("make hpux10phigs").
+
 PLATFORM = hpux10
 CC       = gcc
-DEFS     = -DOC_HPUX10 -D_HPUX_SOURCE
+DEFS     = -DOC_HPUX10 -D_HPUX_SOURCE $(PEXDEFS) $(OGLDEFS) $(PHDEFS)
 OPT      = -O
 WARN     = -Wall
-XINC     = -isystem /usr/include/X11R6 -isystem /usr/include/Motif1.2
+XINC     = -isystem /usr/include/X11R6 -isystem /usr/include/Motif1.2 \
+           $(PEXINC) $(OGLINC) $(PHINC)
 XLIBDIR  = -L/usr/lib/X11R6 -L/usr/lib/Motif1.2
-XLIBS    = -lXm -lXt -lXext -lX11
-SYSLIBS  = -lm
+XLIBS    = $(PEXLIBS) $(OGLLIBS) $(PHLIBS) -lXm -lXt -lXext -lX11
+SYSLIBS  = -lm $(PEXSYS) $(PHSYS)
 LDFLAGS  =

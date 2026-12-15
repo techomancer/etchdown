@@ -415,6 +415,12 @@ int ed_og_soft(const ed_ogl *g)
     return g->soft;
 }
 
+int ed_og_shows(const ed_ogl *g)
+{
+    ED_UNUSED(g);
+    return 0;
+}
+
 void ed_og_close(ed_ogl *g)
 {
     int i;

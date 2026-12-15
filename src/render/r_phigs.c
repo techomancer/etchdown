@@ -1,0 +1,698 @@
+/*
+ * r_phigs.c - the model layer drawn by HP-PHIGS (see r_phigs.h).
+ *
+ * A frame is one PHIGS structure, made again for each frame: the sky,
+ * then the faces and lines, posted to a double-buffered workstation on
+ * the viewport window, then drawn.  Two structures take turns, so that
+ * the one posted always holds a whole frame, to draw again.  The view:
+ * as r_pex.c's (PHIGS and PEX share it), the camera's view matrix and
+ * a mapping matrix that makes camera.c's projection, into an NPC box
+ * as wide as 1 and as high as h / w, with depth growing toward the
+ * eye.  View 1 draws the
+ * faces; view 2 is the same a little nearer to the eye (BIAS), for
+ * lines and hatching, so that a face's own edges show on it; view 3 is
+ * the box itself, for the sky.  Faces are culled and colored here
+ * (r_soft.c's colors); PHIGS transforms, clips, fills and tests depth.
+ */
+#include <string.h>
+#include <math.h>
+#include "port/ed_port.h"
+#include "render/r_phigs.h"
+
+#ifndef ED_HAVE_PHIGS
+
+VisualID ed_ph_visual(Display *dpy, int scr, int mindepth)
+{
+    ED_UNUSED(dpy);
+    ED_UNUSED(scr);
+    ED_UNUSED(mindepth);
+    return 0;
+}
+
+ed_phigs *ed_ph_open(Display *dpy, Window win, Visual *vis, char *why,
+                     size_t n)
+{
+    ED_UNUSED(dpy);
+    ED_UNUSED(win);
+    ED_UNUSED(vis);
+    ed_strlcpy(why, "built without PHIGS", n);
+    return NULL;
+}
+
+const char *ed_ph_name(const ed_phigs *p)
+{
+    ED_UNUSED(p);
+    return "";
+}
+
+void ed_ph_begin(ed_phigs *p, const ed_camera *c, int style)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(c);
+    ED_UNUSED(style);
+}
+
+void ed_ph_band(ed_phigs *p, int y0, int y1, unsigned long rgb)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(y0);
+    ED_UNUSED(y1);
+    ED_UNUSED(rgb);
+}
+
+void ed_ph_faces(ed_phigs *p, const ed_pbatch *pb)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(pb);
+}
+
+void ed_ph_polys(ed_phigs *p, const ed_pbatch *pb)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(pb);
+}
+
+int ed_ph_lines(ed_phigs *p, const ed_lbatch *lb, int (*poll)(void *),
+                void *arg)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(lb);
+    ED_UNUSED(poll);
+    ED_UNUSED(arg);
+    return 1;
+}
+
+void ed_ph_end(ed_phigs *p)
+{
+    ED_UNUSED(p);
+}
+
+void ed_ph_redraw(ed_phigs *p)
+{
+    ED_UNUSED(p);
+}
+
+void ed_ph_close(ed_phigs *p)
+{
+    ED_UNUSED(p);
+}
+
+#else /* ED_HAVE_PHIGS */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <X11/Xutil.h>
+#include <phigs.h>
+#include "render/r_soft.h"
+#include "render/glview.h"
+
+#define WS      1               /* the workstation */
+#define S_A     1               /* the two frame structures */
+#define S_B     2
+#define V_FACES 1               /* views: the faces */
+#define V_LINES 2               /* ... lines and hatching, nearer */
+#define V_SKY   3               /* ... the NPC box: the sky */
+#define CHUNK   1024            /* edges per element (and poll) */
+#define BIAS    0.005           /* lines and hatching: this much nearer */
+#define NO_Z    (-1)            /* HLHSR identifier: no depth test */
+
+enum { IDLE, BEGUN, DRAWING };
+
+struct ed_phigs {
+    Display         *dpy;
+    Window           win;
+    int              w, h;      /* the workstation's window size */
+    int              open;      /* the workstation is open */
+    int              shown;     /* the structure posted to it, or 0 */
+    int              next;      /* ... and the one a frame goes into */
+    int              hatch;     /* a hatch style; 0: none */
+    const ed_camera *cam;
+    int              style;
+    int              state;
+    int              nfaces;    /* faces() calls this frame */
+    int              among;     /* the eye is among the faces: no culling */
+    int              convex;    /* the convexity flag set: 1, 0, -1 none */
+    int              smooth;    /* the shading method set: by corners */
+    Ppoint3         *pt;        /* points of one polygon or edge chunk */
+    int              cappt;
+    Prgb            *rgb;       /* ... their colors (smooth faces) */
+    int              caprgb;
+    Pvertex3_list   *vl;        /* its loops or edges */
+    int              capvl;
+};
+
+static ed_phigs *ph_cur;        /* PHIGS draws in one window */
+
+/* the class and depth of visual id; 0: not on the display */
+static int vis_class(Display *dpy, VisualID id, int *depth)
+{
+    XVisualInfo tmpl, *vi;
+    int n = 0, cls;
+
+    tmpl.visualid = id;
+    vi = XGetVisualInfo(dpy, VisualIDMask, &tmpl, &n);
+    if (vi == NULL || n < 1)
+        return 0;
+    cls = vi->class;
+    *depth = vi->depth;
+    XFree((char *)vi);
+    return cls;
+}
+
+VisualID ed_ph_visual(Display *dpy, int scr, int mindepth)
+{
+    XVisualInfo tmpl, *vi;
+    VisualID id = 0;
+    int n = 0, i, cls, depth, best = mindepth - 1;
+
+    cls = vis_class(dpy, XVisualIDFromVisual(DefaultVisual(dpy, scr)),
+                    &depth);
+    if (cls == TrueColor || cls == DirectColor)
+        return 0;
+    tmpl.screen = scr;
+    tmpl.class = TrueColor;
+    vi = XGetVisualInfo(dpy, VisualScreenMask | VisualClassMask, &tmpl,
+                        &n);
+    for (i = 0; i < n; i++)
+        if (vi[i].depth > best) {
+            best = vi[i].depth;
+            id = vi[i].visualid;
+        }
+    if (vi != NULL)
+        XFree((char *)vi);
+    return id;
+}
+
+/* the first hatch style PHIGS has; 0: none */
+static int find_hatch(void)
+{
+    Pint_facs f;
+    Pint hl[4], err = 0, nh = 0;
+    int i, have = 0;
+
+    memset(&f, 0, sizeof f);
+    f.hatch_styles.ints = hl;
+    pinq_int_facs(PWODDX, 4, 0, &err, &f, &nh);
+    if (err != 0)
+        return 0;
+    for (i = 0; i < f.num_int_styles && i < 5; i++)
+        if (f.int_styles[i] == PSTYLE_HATCH)
+            have = 1;
+    return have && f.hatch_styles.num_ints > 0 ? (int)hl[0] : 0;
+}
+
+/* Open the workstation on the window, as big as w x h.  0: PHIGS
+   could not. */
+static int ws_open(ed_phigs *p, int w, int h)
+{
+    XWindowAttributes wa;
+    Pview_rep3 vr;
+    Plimit3 lim;
+    Pws_st st;
+    Pint conid = 0;
+    long mask;
+    int i, j;
+
+    if (!XGetWindowAttributes(p->dpy, p->win, &wa))
+        return 0;
+    mask = wa.your_event_mask;
+    pescape_u5((const Pint *)(void *)p->dpy,
+               (const Pint *)(void *)(size_t)p->win, (void *)&conid);
+    popen_ws(WS, (void *)(size_t)conid, PWODDX);
+    pinq_ws_st(&st);
+    if (st != PWS_ST_WSOP)
+        return 0;
+    /* the window's events stay ours */
+    if (XGetWindowAttributes(p->dpy, p->win, &wa) &&
+        wa.your_event_mask != mask)
+        XSelectInput(p->dpy, p->win, mask);
+    p->open = 1;
+    p->shown = 0;
+    p->w = w;
+    p->h = h;
+    /* nothing drawn but by predraw_all_structs() */
+    pset_disp_upd_st(WS, PDEFER_WAIT, PMODE_NIVE);
+    pset_hlhsr_mode(WS, -PHRZBF);
+    lim.x_min = 0.0f;
+    lim.x_max = 1.0f;
+    lim.y_min = 0.0f;
+    lim.y_max = (Pfloat)h / (Pfloat)w;
+    lim.z_min = 0.0f;
+    lim.z_max = 1.0f;
+    pset_ws_win3(WS, &lim);
+    memset(&vr, 0, sizeof vr);
+    for (i = 0; i < 4; i++)
+        for (j = 0; j < 4; j++)
+            vr.ori_matrix[i][j] = vr.map_matrix[i][j] =
+                (Pfloat)(i == j);
+    vr.clip_limit = lim;
+    vr.xy_clip = vr.back_clip = vr.front_clip = PIND_CLIP;
+    pset_view_rep3(WS, V_SKY, &vr);
+    return 1;
+}
+
+static void ws_close(ed_phigs *p)
+{
+    if (p->open)
+        pclose_ws(WS);
+    p->open = 0;
+}
+
+static void free_ph(ed_phigs *p)
+{
+    ed_free(p->pt);
+    ed_free(p->rgb);
+    ed_free(p->vl);
+    ed_free(p);
+}
+
+ed_phigs *ed_ph_open(Display *dpy, Window win, Visual *vis, char *why,
+                     size_t n)
+{
+    XWindowAttributes wa;
+    Psys_st sys;
+    int depth = 0;
+    ed_phigs *p;
+
+    if (ph_cur != NULL) {
+        ed_strlcpy(why, "PHIGS draws in another view", n);
+        return NULL;
+    }
+    if (vis_class(dpy, XVisualIDFromVisual(vis), &depth) != TrueColor) {
+        ed_strlcpy(why, "the viewport is not TrueColor", n);
+        return NULL;
+    }
+    if (!XGetWindowAttributes(dpy, win, &wa) || wa.width < 1 ||
+        wa.height < 1) {
+        ed_strlcpy(why, "no viewport window", n);
+        return NULL;
+    }
+    pinq_sys_st(&sys);
+    if (sys != PSYS_ST_PHOP)
+        popen_phigs((const char *)stderr, 0);
+    pinq_sys_st(&sys);
+    if (sys != PSYS_ST_PHOP) {
+        ed_strlcpy(why, "PHIGS did not start", n);
+        return NULL;
+    }
+    p = (ed_phigs *)ed_calloc(1, sizeof *p);
+    p->dpy = dpy;
+    p->win = win;
+    XSync(dpy, False);
+    if (!ws_open(p, wa.width, wa.height)) {
+        free_ph(p);
+        pclose_phigs();
+        ed_strlcpy(why, "PHIGS could not draw in the viewport", n);
+        return NULL;
+    }
+    p->hatch = find_hatch();
+    p->next = S_A;
+    ph_cur = p;
+    return p;
+}
+
+const char *ed_ph_name(const ed_phigs *p)
+{
+    ED_UNUSED(p);
+    return "HP-PHIGS";
+}
+
+void ed_ph_close(ed_phigs *p)
+{
+    if (p == NULL)
+        return;
+    if (p->state != IDLE)
+        pclose_struct();
+    ws_close(p);
+    pdel_struct(S_A);
+    pdel_struct(S_B);
+    pclose_phigs();
+    if (ph_cur == p)
+        ph_cur = NULL;
+    free_ph(p);
+}
+
+/* ---- the view ------------------------------------------------------ */
+
+/* The workstation for a w x h window: opened again when the size
+   changes.  0: it could not be. */
+static int set_size(ed_phigs *p, int w, int h)
+{
+    if (p->open && w == p->w && h == p->h)
+        return 1;
+    ws_close(p);
+    return ws_open(p, w, h);
+}
+
+/* views V_FACES and V_LINES, for depths nz .. fz (perspective:
+   nz .. infinity) */
+static void set_views(ed_phigs *p, double nz, double fz)
+{
+    const ed_camera *c = p->cam;
+    Pview_rep3 vr;
+    double s, k, a = (double)c->h / c->w;
+    int i, j, v;
+
+    for (v = 0; v < 2; v++) {
+        memset(&vr, 0, sizeof vr);
+        vr.clip_limit.x_max = 1.0f;
+        vr.clip_limit.y_max = (Pfloat)a;
+        vr.clip_limit.z_max = 1.0f;
+        vr.xy_clip = vr.back_clip = vr.front_clip = PIND_CLIP;
+        for (i = 0; i < 4; i++)
+            for (j = 0; j < 4; j++)
+                vr.ori_matrix[i][j] = (Pfloat)c->view.m[i][j];
+        if (!c->ortho) {
+            /* x, y as camera.c; depth nz / z: 1 at nz, toward 0 far */
+            s = c->focal / c->w;
+            vr.map_matrix[0][0] = (Pfloat)s;
+            vr.map_matrix[0][2] = 0.5f;
+            vr.map_matrix[1][1] = (Pfloat)s;
+            vr.map_matrix[1][2] = (Pfloat)(0.5 * a);
+            vr.map_matrix[2][3] = (Pfloat)(nz * (v ? 1.0 + BIAS : 1.0));
+            vr.map_matrix[3][2] = 1.0f;
+        } else {
+            s = c->scale / c->w;
+            k = 1.0 / (fz - nz);
+            vr.map_matrix[0][0] = (Pfloat)s;
+            vr.map_matrix[0][3] = 0.5f;
+            vr.map_matrix[1][1] = (Pfloat)s;
+            vr.map_matrix[1][3] = (Pfloat)(0.5 * a);
+            vr.map_matrix[2][2] = (Pfloat)-k;
+            vr.map_matrix[2][3] = (Pfloat)(fz * k + (v ? BIAS : 0.0));
+            vr.map_matrix[3][3] = 1.0f;
+        }
+        pset_view_rep3(WS, v ? V_LINES : V_FACES, &vr);
+    }
+}
+
+static void rgbf(unsigned long rgb, Prgb *out)
+{
+    out->red = (Pfloat)((rgb >> 16) & 0xFF) / 255.0f;
+    out->green = (Pfloat)((rgb >> 8) & 0xFF) / 255.0f;
+    out->blue = (Pfloat)(rgb & 0xFF) / 255.0f;
+}
+
+static void int_colr(unsigned long rgb)
+{
+    Pgcolr g;
+
+    memset(&g, 0, sizeof g);
+    g.colr_type = PMODEL_RGB;
+    rgbf(rgb, &g.colr_value.colr_rep.rgb);
+    pset_int_colr(&g);
+}
+
+void ed_ph_begin(ed_phigs *p, const ed_camera *c, int style)
+{
+    if (p->state != IDLE)
+        pclose_struct();        /* a frame that stopped early */
+    p->state = IDLE;
+    if (!set_size(p, c->w, c->h))
+        return;                 /* nothing is drawn */
+    p->cam = c;
+    p->style = style;
+    p->nfaces = 0;
+    p->convex = -1;
+    p->smooth = 0;
+    popen_struct(p->next);
+    pempty_struct(p->next);
+    pset_view_ind(V_SKY);
+    pset_hlhsr_id(NO_Z);
+    pset_int_style(PSTYLE_SOLID);
+    pset_int_shad_method(PINT_SHAD_METHOD_NONE);
+    p->state = BEGUN;
+}
+
+void ed_ph_band(ed_phigs *p, int y0, int y1, unsigned long rgb)
+{
+    Ppoint3 q[4];
+    Ppoint_list3 pl;
+    Pfloat a, b;
+
+    if (p->state != BEGUN || y1 <= y0)
+        return;
+    /* NPC y goes up from the window's bottom row */
+    a = (Pfloat)(p->h - y1) / (Pfloat)p->w;
+    b = (Pfloat)(p->h - y0) / (Pfloat)p->w;
+    q[0].x = q[3].x = 0.0f;
+    q[1].x = q[2].x = 1.0f;
+    q[0].y = q[1].y = a;
+    q[2].y = q[3].y = b;
+    q[0].z = q[1].z = q[2].z = q[3].z = 0.0f;
+    pl.num_points = 4;
+    pl.points = q;
+    int_colr(rgb);
+    pfill_area3(&pl);
+}
+
+/* Start the 3D part, with a depth range that fits the first faces (pb,
+   or NULL for none). */
+static void start(ed_phigs *p, const ed_pbatch *pb)
+{
+    double nz, fz;
+
+    p->among = ed_gv_range(p->cam, pb, &nz, &fz);
+    set_views(p, nz, fz);
+    pset_view_ind(V_FACES);
+    pset_hlhsr_id(0);
+    p->state = DRAWING;
+}
+
+void ed_ph_end(ed_phigs *p)
+{
+    if (p->state == IDLE)
+        return;
+    pclose_struct();
+    p->state = IDLE;
+    if (p->shown != 0)
+        punpost_struct(WS, p->shown);
+    ppost_struct(WS, p->next, 1.0f);
+    p->shown = p->next;
+    p->next = p->next == S_A ? S_B : S_A;
+    predraw_all_structs(WS, PFLAG_ALWAYS);
+}
+
+void ed_ph_redraw(ed_phigs *p)
+{
+    if (p->open && p->shown != 0)
+        predraw_all_structs(WS, PFLAG_ALWAYS);
+}
+
+/* ---- faces --------------------------------------------------------- */
+
+static void grow(ed_phigs *p, int npt, int nvl, int color)
+{
+    if (npt > p->cappt) {
+        p->cappt = npt + npt / 2 + 64;
+        ed_free(p->pt);
+        p->pt = (Ppoint3 *)ed_malloc((size_t)p->cappt * sizeof *p->pt);
+    }
+    if (color && npt > p->caprgb) {
+        p->caprgb = npt + npt / 2 + 64;
+        ed_free(p->rgb);
+        p->rgb = (Prgb *)ed_malloc((size_t)p->caprgb * sizeof *p->rgb);
+    }
+    if (nvl > p->capvl) {
+        p->capvl = nvl + nvl / 2 + 16;
+        ed_free(p->vl);
+        p->vl = (Pvertex3_list *)ed_malloc((size_t)p->capvl *
+                                           sizeof *p->vl);
+    }
+}
+
+static void phpt(Ppoint3 *o, ed_v3 v)
+{
+    o->x = (Pfloat)v.x;
+    o->y = (Pfloat)v.y;
+    o->z = (Pfloat)v.z;
+}
+
+/* Send polygon p (loops from k0, indices from off0): with facet color
+   fc, or (fc NULL) a color at each corner from the normals vn, or
+   (both NULL) the current interior color. */
+static void send_poly(ed_phigs *ph, const ed_pbatch *pb, int p, int k0,
+                      int off0, const double *wp, const Prgb *fc,
+                      int smooth, const unsigned long *mr, int back,
+                      int cls)
+{
+    Pfacet fd;
+    Pcolrv fv;
+    Pvertex3_set vs;
+    int nl = pb->nloop[p], l, i, cnt, at = 0, nidx = 0, cv;
+
+    for (l = 0; l < nl; l++)
+        nidx += pb->llen[k0 + l];
+    grow(ph, nidx, nl, smooth);
+    for (l = 0; l < nl; l++) {
+        cnt = pb->llen[k0 + l];
+        memset(&ph->vl[l], 0, sizeof ph->vl[l]);
+        ph->vl[l].num_vertices = cnt;
+        ph->vl[l].vertex_points = ph->pt + at;
+        if (smooth)
+            ph->vl[l].vertex_colrvs.colr_reps.rgb = ph->rgb + at;
+        for (i = 0; i < cnt; i++, at++) {
+            phpt(&ph->pt[at], pb->v[pb->idx[off0 + at]]);
+            if (smooth)
+                rgbf(ed_gv_corner(ph->cam, pb->vn + 3 * (off0 + at), back,
+                                  cls, ph->style, mr), &ph->rgb[at]);
+        }
+    }
+    if (smooth != ph->smooth) {
+        pset_int_shad_method(smooth ? PINT_SHAD_METHOD_COLR
+                                    : PINT_SHAD_METHOD_NONE);
+        ph->smooth = smooth;
+    }
+    cv = nl == 1 && ed_gv_convex(pb->v, pb->idx + off0, nidx, wp);
+    if (cv != ph->convex) {
+        pgse_u4(cv ? PCNVX : PNCNVX);
+        ph->convex = cv;
+    }
+    memset(&fd, 0, sizeof fd);
+    if (fc != NULL) {
+        memset(&fv, 0, sizeof fv);
+        fv.colr_rep.rgb = *fc;
+        fd.facet_colrv = &fv;
+    }
+    vs.num_lists = nl;
+    vs.vertices = ph->vl;
+    pfill_area_set3_data(PMODEL_RGB, &fd, NULL, &vs);
+}
+
+/* the scale figure (a later faces() of the frame): see-through, else
+   hatched; each polygon in its own color, so the model shows through */
+static void more_faces(ed_phigs *ph, const ed_pbatch *pb)
+{
+    Prgb fc;
+    double wp[4], pl[4];
+    int p, l, k = 0, off = 0, k0, off0;
+
+    pgse_u6(0.5f);
+    for (p = 0; p < pb->np; p++) {
+        k0 = k;
+        off0 = off;
+        for (l = 0; l < pb->nloop[p]; l++, k++)
+            off += pb->llen[k];
+        if (!ed_gv_plane(ph->cam, pb, p, k0, off0, wp, pl))
+            continue;
+        rgbf(ph->style == ED_STYLE_HIDDEN || pb->rgb == NULL ? 0xFFFFFFUL
+                                                             : pb->rgb[p],
+             &fc);
+        send_poly(ph, pb, p, k0, off0, wp, &fc, 0, NULL, 0, 0);
+    }
+    pgse_u6(0.0f);
+}
+
+void ed_ph_faces(ed_phigs *ph, const ed_pbatch *pb)
+{
+    const ed_camera *c;
+    const unsigned long *mr;
+    Prgb fc;
+    double wp[4], pl[4];
+    int p, l, k = 0, off = 0, k0, off0, back, cls, smooth;
+
+    if (pb == NULL)
+        return;
+    if (ph->state == BEGUN)
+        start(ph, pb);
+    if (ph->state != DRAWING)
+        return;
+    if (ph->nfaces++ > 0) {
+        more_faces(ph, pb);
+        return;
+    }
+    c = ph->cam;
+    for (p = 0; p < pb->np; p++) {
+        k0 = k;
+        off0 = off;
+        for (l = 0; l < pb->nloop[p]; l++, k++)
+            off += pb->llen[k];
+        if (!ed_gv_plane(c, pb, p, k0, off0, wp, pl))
+            continue;
+        back = ed_gv_back(c, pl);
+        cls = pb->cls != NULL ? pb->cls[p] : 0;
+        if (ed_gv_culled(cls, back, ph->among))
+            continue;       /* the far side of a solid */
+        mr = pb->mrgb != NULL ? pb->mrgb + 2 * p : NULL;
+        smooth = (cls & ED_FC_SMOOTH) && pb->vn != NULL &&
+                 (ph->style == ED_STYLE_SHADED ||
+                  ph->style == ED_STYLE_MONO);
+        if (!smooth)
+            rgbf(ed_sw_face_rgb(pl, back, cls, ph->style, mr), &fc);
+        send_poly(ph, pb, p, k0, off0, wp, smooth ? NULL : &fc, smooth,
+                  mr, back, cls);
+    }
+}
+
+/* Selected faces: hatched in their color, on the faces. */
+void ed_ph_polys(ed_phigs *ph, const ed_pbatch *pb)
+{
+    double wp[4], pl[4];
+    int p, l, k = 0, off = 0, k0, off0;
+
+    if (pb == NULL || pb->np <= 0 || ph->hatch == 0)
+        return;
+    if (ph->state == BEGUN)
+        start(ph, NULL);
+    if (ph->state != DRAWING)
+        return;
+    pset_view_ind(V_LINES);
+    pset_int_style(PSTYLE_HATCH);
+    pset_int_style_ind(ph->hatch);
+    int_colr(ed_sw_rgb(pb->color));
+    for (p = 0; p < pb->np; p++) {
+        k0 = k;
+        off0 = off;
+        for (l = 0; l < pb->nloop[p]; l++, k++)
+            off += pb->llen[k];
+        if (ed_gv_plane(ph->cam, pb, p, k0, off0, wp, pl))
+            send_poly(ph, pb, p, k0, off0, wp, NULL, 0, NULL, 0, 0);
+    }
+    pset_int_style(PSTYLE_SOLID);
+    pset_view_ind(V_FACES);
+}
+
+/* ---- lines --------------------------------------------------------- */
+
+int ed_ph_lines(ed_phigs *ph, const ed_lbatch *lb, int (*poll)(void *),
+                void *arg)
+{
+    Pgcolr g;
+    Pvertex3_set vs;
+    int i, n, at;
+
+    if (lb->ne <= 0)
+        return 1;
+    if (ph->state == BEGUN)
+        start(ph, NULL);
+    if (ph->state != DRAWING)
+        return 1;
+    pset_view_ind(V_LINES);
+    memset(&g, 0, sizeof g);
+    g.colr_type = PMODEL_RGB;
+    rgbf(ed_sw_rgb(lb->color), &g.colr_value.colr_rep.rgb);
+    pset_line_colr(&g);
+    pset_linetype(lb->dash == ED_DASH_DOT ? PLINE_DOT
+                  : lb->dash == ED_DASH_SOLID ? PLINE_SOLID : PLINE_DASH);
+    pset_linewidth(lb->width > 1 ? (Pfloat)lb->width : 1.0f);
+    for (at = 0; at < lb->ne; at += n) {
+        n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
+        grow(ph, 2 * n, n, 0);
+        for (i = 0; i < n; i++) {
+            phpt(&ph->pt[2 * i], lb->v[lb->e[2 * (at + i)]]);
+            phpt(&ph->pt[2 * i + 1], lb->v[lb->e[2 * (at + i) + 1]]);
+            memset(&ph->vl[i], 0, sizeof ph->vl[i]);
+            ph->vl[i].num_vertices = 2;
+            ph->vl[i].vertex_points = ph->pt + 2 * i;
+        }
+        vs.num_lists = n;
+        vs.vertices = ph->vl;
+        ppolyline_set3_colr(PMODEL_RGB, &vs);
+        if (poll != NULL && poll(arg))
+            return 0;
+    }
+    pset_view_ind(V_FACES);
+    return 1;
+}
+
+#endif /* ED_HAVE_PHIGS */

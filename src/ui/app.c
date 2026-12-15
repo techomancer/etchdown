@@ -16,6 +16,7 @@
 #include "port/ed_port.h"
 #include "render/r_pex.h"
 #include "render/r_ogl.h"
+#include "render/r_phigs.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
 
@@ -464,6 +465,7 @@ static XtResource resources[] = {
     ED_RS("faceStyle", face_style, "shaded"),
     ED_RS("usePex", use_pex, "auto"),
     ED_RS("useOpenGL", use_ogl, "auto"),
+    ED_RS("usePhigs", use_phigs, "auto"),
     ED_RS("tipFont", tip_font,
           "-*-helvetica-medium-r-normal--12-*-*-*-*-*-*-*"),
     ED_RS("pathModel", path_model, "Model"),
@@ -837,7 +839,7 @@ void ed_app_quit(ed_app *a)
     XFlush(a->dpy);
 }
 
-/* usePex, useOpenGL: ED_HW_* */
+/* usePex, useOpenGL, usePhigs: ED_HW_* */
 static int hw_mode(const char *s)
 {
     if (s != NULL && strcmp(s, "true") == 0)
@@ -891,19 +893,26 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
                                     a->bed.z > 0.0))
         a->bed = ed_v3_make(0.0, 0.0, 0.0);
 
-    /* OpenGL and PEX draw only in TrueColor, OpenGL with a back and a
-       depth buffer: such a visual for the viewport, when one of them
-       can draw there (PEX: when the default is not TrueColor) */
+    /* OpenGL, PHIGS and PEX draw only in TrueColor, OpenGL with a back
+       and a depth buffer: such a visual for the viewport, when one of
+       them can draw there (PHIGS, PEX: when the default is not
+       TrueColor) */
     if (a->ogl < 0)
         a->ogl = hw_mode(a->res.use_ogl);
     if (a->pex < 0)
         a->pex = hw_mode(a->res.use_pex);
+    if (a->phigs < 0)
+        a->phigs = hw_mode(a->res.use_phigs);
     if (a->mono)
-        a->ogl = a->pex = ED_HW_OFF;
+        a->ogl = a->pex = a->phigs = ED_HW_OFF;
     req = a->visual_req;
     if (req == NULL && a->ogl != ED_HW_OFF &&
         (id = ed_og_visual(a->dpy, a->scr, a->ogl == ED_HW_AUTO)) != 0)
         for_hw = "OpenGL";
+    else if (req == NULL && a->phigs != ED_HW_OFF &&
+             (id = ed_ph_visual(a->dpy, a->scr, a->phigs == ED_HW_AUTO
+                                ? ED_PEX_AUTO_DEPTH : 1)) != 0)
+        for_hw = "PHIGS";
     else if (req == NULL && a->pex != ED_HW_OFF &&
              (id = ed_px_visual(a->dpy, a->scr, a->pex == ED_HW_AUTO
                                 ? ED_PEX_AUTO_DEPTH : 1)) != 0)

@@ -34,7 +34,8 @@ TOOL_O = src/tool/tool.o src/tool/select.o src/tool/line.o \
          src/tool/offset.o src/tool/paste.o src/tool/bed.o \
          src/tool/followme.o src/tool/solidtl.o src/tool/bucket.o
 REND_O = src/render/xcolor.o src/render/r_xwire.o src/render/r_pex.o \
-         src/render/r_ogl.o src/render/r_igl.o src/render/glview.o
+         src/render/r_ogl.o src/render/r_igl.o src/render/glview.o \
+         src/render/r_phigs.o
 UI_O   = src/ui/main.o src/ui/app.o src/ui/mainwin.o src/ui/cmdtab.o \
          src/ui/viewport.o src/ui/toolbar.o src/ui/files.o \
          src/ui/visual.o src/ui/probe.o src/ui/inspect.o src/ui/comps.o \
@@ -94,6 +95,7 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/render/demoscn.h \
        src/render/xcolor.h src/render/r_xwire.h src/render/r_soft.h \
        src/render/r_pex.h src/render/r_ogl.h src/render/glview.h \
+       src/render/r_phigs.h \
        src/ui/app.h src/ui/viewport.h src/ui/visual.h src/ui/probe.h \
        tests/ed_test.h
 

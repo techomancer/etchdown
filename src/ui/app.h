@@ -80,14 +80,16 @@ typedef struct {
     String use_pex;                     /* PEX draws faces: auto, true,
                                            false */
     String use_ogl;                     /* ... OpenGL: the same */
+    String use_phigs;                   /* ... PHIGS: the same */
     int    autosave_min;                /* minutes; 0: no autosave */
 } ed_res;
 
-/* When OpenGL (r_ogl.h) or PEX (r_pex.h) draws the faces; OpenGL
-   first.  Auto: OpenGL where it has hardware; PEX on boards with 12
-   bits or more, where PEX may have hardware behind it (on 8-bit boards
-   HP's PEX draws on the server's CPU, no faster than r_soft.c, and in a
-   3-3-2 TrueColor visual). */
+/* When OpenGL (r_ogl.h), PHIGS (r_phigs.h) or PEX (r_pex.h) draws the
+   faces; OpenGL first, then PHIGS.  Auto: OpenGL where it has
+   hardware; PHIGS and PEX on boards with 12 bits or more, where they
+   may have hardware behind them (on 8-bit boards HP's PEX draws on the
+   server's CPU, no faster than r_soft.c, and in a 3-3-2 TrueColor
+   visual). */
 enum { ED_HW_OFF, ED_HW_AUTO, ED_HW_ON };
 #define ED_PEX_AUTO_DEPTH 12
 
@@ -132,6 +134,7 @@ typedef struct ed_app {
     int          pex;       /* -pex 2, -nopex 0, else -1; then
                                ED_HW_* from it and usePex */
     int          ogl;       /* -gl, -nogl: the same, and useOpenGL */
+    int          phigs;     /* -phigs, -nophigs: and usePhigs */
     char         hw_vis[16];    /* the visual chosen for them */
     int          verbose;
     int          checks;    /* -validate: check the whole model each op */

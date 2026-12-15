@@ -3,9 +3,11 @@
  *
  * Hidden Line, Shaded and Monochrome on a display with PEX: the X
  * server's PEX draws the faces, the hatching of selected faces and the
- * lines, with its own depth buffer, into a hidden multibuffer (MBX) of
- * the viewport window.  r_xwire.c draws the sky there first and copies
- * the result into its model layer; overlays are added as always.  The
+ * lines, with its own depth buffer, into the hidden one of the viewport
+ * window's two multibuffers (MBX).  r_xwire.c draws the sky there
+ * first; show() then shows it, and r_xwire.c draws its overlays on it.
+ * There is no copy of the picture without them: a copy reads the
+ * board, which on HP's takes 250 ms (800 x 560, VISUALIZE-FXE).  The
  * colors come from r_soft.c, so both look the same.  On HP boards a
  * graphics accelerator ("Z" boards) does the work; elsewhere the X
  * server does it on its CPU, still faster than r_soft.c over X.
@@ -38,8 +40,7 @@ ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
 /* "PEX 5.1 (vendor)": for Help > About. */
 const char *ed_px_name(const ed_pex *p);
 
-/* Where the frame is drawn: draw the sky there (Xlib) after begin(),
-   and copy the picture out after end(). */
+/* Where the frame is drawn: draw the sky there (Xlib) after begin(). */
 Drawable ed_px_target(const ed_pex *p);
 
 /* One frame: begin(), the batches, end().  A frame that stops early
@@ -51,6 +52,9 @@ void ed_px_polys(ed_pex *p, const ed_pbatch *pb);
 int  ed_px_lines(ed_pex *p, const ed_lbatch *lb, int (*poll)(void *),
                  void *arg);
 void ed_px_end(ed_pex *p);
+/* after end(): show the frame (the buffers swap); drawing on the window
+   then draws on it */
+void ed_px_show(ed_pex *p);
 
 void ed_px_close(ed_pex *p);
 

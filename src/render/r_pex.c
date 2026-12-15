@@ -80,6 +80,11 @@ void ed_px_end(ed_pex *p)
     ED_UNUSED(p);
 }
 
+void ed_px_show(ed_pex *p)
+{
+    ED_UNUSED(p);
+}
+
 void ed_px_close(ed_pex *p)
 {
     ED_UNUSED(p);
@@ -100,7 +105,8 @@ enum { IDLE, BEGUN, DRAWING };
 struct ed_pex {
     Display         *dpy;
     Window           win;
-    Multibuffer      mb[2];     /* [1] is never shown: we draw there */
+    Multibuffer      mb[2];     /* [back] is hidden: we draw there */
+    int              back;
     PEXRenderer      rdr;
     PEXLookupTable   views;
     int              hatch;     /* a hatch style; 0: none */
@@ -270,6 +276,7 @@ ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
     p = (ed_pex *)ed_calloc(1, sizeof *p);
     p->dpy = dpy;
     p->win = win;
+    p->back = 1;
     XSync(dpy, False);
     px_err = 0;
     old = XSetErrorHandler(trap);
@@ -312,7 +319,7 @@ const char *ed_px_name(const ed_pex *p)
 
 Drawable ed_px_target(const ed_pex *p)
 {
-    return p->mb[1];
+    return p->mb[p->back];
 }
 
 void ed_px_close(ed_pex *p)
@@ -447,7 +454,7 @@ static void start(ed_pex *p, const ed_pbatch *pb)
     }
     set_size(p, c->w, c->h);
     set_views(p, nz, fz);
-    PEXBeginRendering(p->dpy, p->mb[1], p->rdr);
+    PEXBeginRendering(p->dpy, p->mb[p->back], p->rdr);
     PEXSetViewIndex(p->dpy, p->rdr, PEXOCRender, 1);
     PEXSetInteriorStyle(p->dpy, p->rdr, PEXOCRender, PEXInteriorStyleSolid);
     PEXSetReflectionModel(p->dpy, p->rdr, PEXOCRender,
@@ -472,6 +479,12 @@ void ed_px_end(ed_pex *p)
     if (p->state == DRAWING)
         PEXEndRendering(p->dpy, p->rdr, True);
     p->state = IDLE;
+}
+
+void ed_px_show(ed_pex *p)
+{
+    XmbufDisplayBuffers(p->dpy, 1, &p->mb[p->back], 0, 0);
+    p->back = 1 - p->back;
 }
 
 /* ---- faces --------------------------------------------------------- */

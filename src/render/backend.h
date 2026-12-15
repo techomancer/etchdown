@@ -139,6 +139,10 @@ struct ed_backend {
        nothing under other windows); the viewport draws a frame again
        and clears it */
     int    stale;
+    /* set by compose(): it can't take away the overlays it drew last
+       (there is no picture without them) and drew nothing; the
+       viewport draws a whole frame now and clears it */
+    int    redo;
 
     void (*resize)(ed_backend *b, int w, int h);
     void (*begin)(ed_backend *b, const ed_camera *c, const ed_bg *bg);

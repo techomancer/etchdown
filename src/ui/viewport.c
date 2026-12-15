@@ -319,10 +319,17 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     return 1;
 }
 
-/* Overlays moved: no model redraw. */
+static int render(ed_viewport *vp, int lod, int interruptible);
+
+/* Overlays moved: no model redraw, if the backend can do without. */
 static void overlay_only(ed_viewport *vp)
 {
     vp->be->compose(vp->be, vp->ov, overlays(vp));
+    if (vp->be->redo) {
+        vp->be->redo = 0;
+        render(vp, vp->lod_now, 0);
+        return;
+    }
     vp->be->present(vp->be);
 }
 
@@ -1162,6 +1169,16 @@ ed_viewport *ed_vp_create(ed_app *a)
                     i ? ed_xw_ogl(vp->be) : why);
     }
     if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
+        (a->phigs == ED_HW_ON || (a->phigs == ED_HW_AUTO &&
+                                  a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
+        why[0] = '\0';
+        i = ed_xw_use_phigs(vp->be, why, sizeof why);
+        if (a->verbose)
+            fprintf(stderr, "etchdown: faces: %s\n",
+                    i ? ed_xw_phigs(vp->be) : why);
+    }
+    if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
+        ed_xw_phigs(vp->be) == NULL &&
         (a->pex == ED_HW_ON || (a->pex == ED_HW_AUTO &&
                                 a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
@@ -1510,6 +1527,8 @@ void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
 {
     const char *hw = ed_xw_ogl(vp->be);
 
+    if (hw == NULL)
+        hw = ed_xw_phigs(vp->be);
     if (hw == NULL)
         hw = ed_xw_pex(vp->be);
     if (hw != NULL) {

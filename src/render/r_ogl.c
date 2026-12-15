@@ -3,7 +3,8 @@
  *
  * The view: the camera's view and projection (glview.c, ed_gv_split)
  * map the world to clip space, with y turned over so that the first
- * row OpenGL reads back is the top row of the view.  Faces
+ * row OpenGL reads back is the top row of the view (not when the
+ * frames are shown: g->swap).  Faces
  * are pushed back a little (polygon offset; OpenGL 1.0 has none: the
  * faces get the far part of the depth range) so that their edges show
  * on them.  Faces are culled and colored here (with r_soft.c's colors);
@@ -55,6 +56,12 @@ int ed_og_soft(const ed_ogl *g)
 {
     ED_UNUSED(g);
     return 1;
+}
+
+int ed_og_shows(const ed_ogl *g)
+{
+    ED_UNUSED(g);
+    return 0;
 }
 
 void ed_og_begin(ed_ogl *g, const ed_camera *c, int style)
@@ -169,6 +176,9 @@ typedef struct {
     GLfloat  n[3];              /* the normal (lists, smooth faces) */
 } tvert;
 
+#define SLOW_READ 60.0          /* ms: reading a frame back this slow, */
+#define SLOW_N    2             /* this many times: show frames instead */
+
 struct ed_ogl {
     Display         *dpy;
     Window           win;
@@ -187,6 +197,8 @@ struct ed_ogl {
     int              nex;
     unsigned char   *rb;        /* the view read back, RGBA */
     size_t           caprb;
+    int              swap;      /* end() shows the frame: y not turned */
+    int              nslow;     /* slow reads back seen */
     char             name[96];
     /* display lists */
     GLuint           lists;     /* NLIST lists, 0: none */
@@ -549,6 +561,11 @@ int ed_og_soft(const ed_ogl *g)
     return g->soft;
 }
 
+int ed_og_shows(const ed_ogl *g)
+{
+    return g->swap;
+}
+
 void ed_og_close(ed_ogl *g)
 {
     if (g != NULL)
@@ -567,6 +584,12 @@ static void start(ed_ogl *g, const ed_pbatch *pb)
     /* the view in the model-view matrix: lighting is done in the eye's
        space (set_light()) */
     ed_gv_split(g->cam, nz, fz, p, v);
+    if (g->swap) {
+        p[1] = -p[1];           /* y up again: the frame is shown */
+        p[5] = -p[5];
+        p[9] = -p[9];
+        p[13] = -p[13];
+    }
     glMatrixMode(GL_PROJECTION);
     glLoadMatrixd(p);
     glMatrixMode(GL_MODELVIEW);
@@ -586,7 +609,10 @@ void ed_og_begin(ed_ogl *g, const ed_camera *c, int style)
     glViewport(0, 0, c->w, c->h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrtho(0.0, (double)c->w, 0.0, (double)c->h, -1.0, 1.0);
+    if (g->swap)
+        glOrtho(0.0, (double)c->w, (double)c->h, 0.0, -1.0, 1.0);
+    else
+        glOrtho(0.0, (double)c->w, 0.0, (double)c->h, -1.0, 1.0);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glDisable(GL_DEPTH_TEST);
@@ -887,7 +913,7 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
         g->fstyle = g->style;
         g->fsky = sky;
     }
-    glFrontFace(ed_gv_ccw(g->cam) ? GL_CCW : GL_CW);
+    glFrontFace(ed_gv_ccw(g->cam) != g->swap ? GL_CCW : GL_CW);
     glCullFace(GL_BACK);
     glEnable(GL_CULL_FACE);
     if (lit)
@@ -1158,32 +1184,21 @@ static void read_direct(XImage *img, int w, int h)
     img->data[0] = 0;
 }
 
-void ed_og_end(ed_ogl *g, XImage *img)
+/* Read w x h into img, a byte at a time to its bits */
+static void read_convert(ed_ogl *g, XImage *img, int w, int h)
 {
     const unsigned char *s;
     unsigned long pix, lut[3][256];
     size_t need;
-    int w, h, x, y, i, v, sh, n, bpp;
+    int x, y, i, v, sh, n, bpp;
     char *row;
 
-    if (g->state == IDLE)
-        return;
-    g->state = IDLE;
-    w = g->cam->w < img->width ? g->cam->w : img->width;
-    h = g->cam->h < img->height ? g->cam->h : img->height;
-    if (w <= 0 || h <= 0)
-        return;
-    if (rgb_order(img)) {
-        read_direct(img, w, h);
-        return;
-    }
     need = (size_t)w * (size_t)h * 4;
     if (need > g->caprb) {
         ed_free(g->rb);
         g->rb = (unsigned char *)ed_malloc(need);
         g->caprb = need;
     }
-    glFinish();
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g->rb);
     /* each byte read back to its bits of the image's pixel */
     for (i = 0; i < 3; i++) {
@@ -1208,6 +1223,32 @@ void ed_og_end(ed_ogl *g, XImage *img)
                 XPutPixel(img, x, y, pix);
         }
     }
+}
+
+void ed_og_end(ed_ogl *g, XImage *img)
+{
+    double t;
+    int w, h;
+
+    if (g->state == IDLE)
+        return;
+    g->state = IDLE;
+    if (g->swap) {
+        glXSwapBuffers(g->dpy, g->win);
+        return;
+    }
+    w = g->cam->w < img->width ? g->cam->w : img->width;
+    h = g->cam->h < img->height ? g->cam->h : img->height;
+    if (w <= 0 || h <= 0)
+        return;
+    glFinish();
+    t = ed_time_ms();
+    if (rgb_order(img))
+        read_direct(img, w, h);
+    else
+        read_convert(g, img, w, h);
+    if (ed_time_ms() - t > SLOW_READ && ++g->nslow >= SLOW_N)
+        g->swap = 1;            /* from the next frame on */
 }
 
 #else /* ED_HAVE_IGL: r_igl.c */
