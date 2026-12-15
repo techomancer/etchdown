@@ -22,6 +22,7 @@ IRIX 5.3
 | AIX 3.2, 4.x, 5.1 | POWER | OpenGL, IBM GL 3.2 (AIX 3.2, 4.x) |
 | IRIX 4.0.5, 5.3, 6.5 | MIPS | IRIS GL (IRIX 4, 5), OpenGL (IRIX 6.5) |
 | OSF/1 3.2, Digital UNIX 4.0, Tru64 5.1 | Alpha | none |
+| SunOS 4.1 | SPARC | none |
 | Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.

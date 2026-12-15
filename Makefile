@@ -19,7 +19,7 @@
 #   make irix6      IRIX 6.x, MIPSpro cc
 #   make irix6gl    the same, with OpenGL faces
 #   make osf1       OSF/1, Digital UNIX, Tru64 (Alpha), DEC cc
-#   make sunos4     SunOS 4.1, gcc: no Motif there, so the tests only
+#   make sunos4     SunOS 4.1, gcc, X11R6.3 and LessTif (config/sunos4.mk)
 #   make linux      build on the Linux dev host
 #   make darwin     macOS dev host: no X, only edtest, edfuzz, eddrive
 #   make test       build and run the unit tests (after a platform build)
@@ -42,7 +42,7 @@ all:
 	@echo "       make test          (after a platform build)"
 	@echo "       make clean"
 
-hpux9 hpux10 hpux11 aix3 aix4 irix4 irix5 irix6 osf1 linux:
+hpux9 hpux10 hpux11 aix3 aix4 irix4 irix5 irix6 osf1 sunos4 linux:
 	cat config/$@.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
@@ -73,7 +73,7 @@ aix3igl aix4igl:
 	    > build.mk
 	$(MAKE) -f build.mk all
 
-irix3 sunos4 darwin:
+irix3 darwin:
 	cat config/$@.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk headless
 

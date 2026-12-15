@@ -26,6 +26,9 @@ void  *memchr(const void *p, int c, size_t n);
 double strtod(const char *s, char **end);
 long   strtol(const char *s, char **end, int base);
 int    tolower(int c);
+struct tm;
+size_t strftime(char *s, size_t max, const char *fmt,
+                const struct tm *tm);
 
 /* not in libc: bcopy copies overlapping bytes right; the sizes here
    (6 hex digits) fit a long; sys_errlist has the messages */
