@@ -10,9 +10,9 @@ AIX 4.3.3
 
 ![AIX 4.3.3](img/aix.png)
 
-IRIX 6.5
+IRIX 5.3
 
-![IRIX 6.5](img/irix.png)
+![IRIX 5.3](img/irix.png)
 
 ## Platforms
 
