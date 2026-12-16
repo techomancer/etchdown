@@ -59,6 +59,7 @@ void ed_md_free(ed_model *m)
     ed_free(m->sets);
     ed_g_free(&m->s);
     ed_un_free(&m->un);
+    ed_hv_free(&m->mv);
     ed_free(m->orig);
     m->orig = NULL;
     for (k = 0; k < ED_SK_COUNT; k++) {
@@ -1711,6 +1712,16 @@ void ed_md_watch(ed_model *m, ed_md_cb cb, void *ctx)
 void ed_md_changed(ed_model *m, int what)
 {
     m->pending |= what;
+}
+
+void ed_md_moved(ed_model *m, const ed_h *v, int n)
+{
+    int i;
+
+    m->pending |= ED_MD_MOVE;
+    m->mv.n = 0;
+    for (i = 0; i < n; i++)
+        ed_hv_push(&m->mv, v[i]);
 }
 
 void ed_md_notify(ed_model *m)

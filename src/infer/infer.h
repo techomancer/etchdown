@@ -60,6 +60,7 @@ typedef struct {
 
 /* Projected vertices, kept while the model and camera stay the same. */
 typedef struct {
+    const ed_eset *set;
     ed_u32     ver;
     ed_camera  cam;
     int        n, cap, valid;

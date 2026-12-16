@@ -2,7 +2,9 @@
  * r_xwire.c - Xlib wireframe backend.
  *
  * Wireframe: the Pixmap "model" holds the model layer (sky, ground,
- * edges), drawn with X requests.
+ * edges), drawn with X requests.  Only the tiles that had lines get
+ * their sky and ground again, and only those and the ones with new lines
+ * are copied.
  *
  * Hidden Line and Shaded: the software rasterizer (r_soft.c) draws the
  * model layer straight into an XImage in the display's pixel format (8,
@@ -48,16 +50,29 @@
 #include "render/r_pex.h"
 #include "render/r_ogl.h"
 #include "render/r_phigs.h"
+#include "render/glview.h"
+#include "render/tiles.h"
 
 #define CHUNK 512               /* segments per XDrawSegments + poll */
 #define PGUARD 2000.0           /* polygons clip to the view + this */
 #define GLYPH 4                 /* inference glyph radius, pixels */
 #define MAXR 48                 /* rectangles of one update */
+#define MAXCL 200               /* ... of one clip list */
 
 /* where pixels come from: nothing yet, the model Pixmap (Wireframe), the
    back Pixmap (with overlays), the rasterizer's image, the window itself
-   (PHIGS, PEX, and OpenGL where it shows its frames: win_compose()) */
-enum { ON_NONE, ON_MODEL, ON_BACK, ON_IMAGE, ON_WIN };
+   (PHIGS, PEX, and OpenGL where it shows its frames: win_compose()),
+   the rasterizer's picture moved (xw_again()) */
+enum { ON_NONE, ON_MODEL, ON_BACK, ON_IMAGE, ON_WIN, ON_MOVED };
+
+/* a picture in the display's format */
+typedef struct {
+    XImage          *im;
+    int              shm;       /* in memory the server shares */
+#ifdef ED_HAVE_XSHM
+    XShmSegmentInfo  si;
+#endif
+} ximage;
 
 typedef struct {
     ed_backend       b;         /* first: the interface */
@@ -75,7 +90,18 @@ typedef struct {
     short           *ps;        /* per vertex: screen x, y */
     char            *in;        /* per vertex: in front and in the band */
     int              cap;
+    const ed_v3     *pvof;      /* whose these are, of this frame */
+    int              npv;
     XSegment         seg[CHUNK];
+
+    unsigned char   *ink;       /* tiles of "model" with lines on them */
+    unsigned char   *chg;       /* ... that changed since compose() */
+    int              wok;       /* "model" has a sky and ground: */
+    int              whrz, wground;     /* ... these */
+    int              wide;      /* the pen's, for ink */
+    const ed_pbatch *wpb;       /* Wireframe as a stand-in: the faces, */
+    unsigned char   *far;       /* ... 1: turned away, on a closed solid */
+    int              capfar;
 
     unsigned long    g_pix;     /* GC state, to skip repeated requests */
     int              g_dash, g_width;
@@ -93,22 +119,22 @@ typedef struct {
     int              half;      /* ... drawn at half size (navigation) */
     ed_camera        hcam;      /* the camera for that */
     ed_bg            hbg;
-    XImage          *img;       /* the view, in the display's format */
-    int              direct;    /* sw draws straight into img */
-    int              shm;       /* img is in shared memory */
-    int              noshm;     /* do not try (again) */
-#ifdef ED_HAVE_XSHM
-    XShmSegmentInfo  si;
-#endif
+    ximage           pic;       /* the view */
+    ximage           big;       /* ... stretched (xw_again()) */
+    int              hrz, ground;       /* the background of pic */
+    int              direct;    /* sw draws straight into pic */
+    int              noshm;     /* no shared memory: do not try (again) */
 
     /* what changed, so that little is copied */
     int              mchg;      /* the model layer since compose(): 1 all
-                                   of it (X drawing), 2 sw's damage */
+                                   of it (X drawing), 2 sw's damage, 3
+                                   the tiles in chg */
     int              back_ok;   /* "back" is model + the overlays in ovb */
     int              ovb[4], have_ovb;
     int              onwin;     /* ON_*: what the window shows */
     int              backsrc;   /* ON_*: the model layer under "back" */
-    int              nopart;    /* always the whole view (a test) */
+    int              nopart;    /* always draw and copy the whole view (a
+                                   test) */
     int              full;      /* present(): the whole view */
     int              pr[4 * MAXR], npr;     /* else these rectangles */
 
@@ -161,29 +187,35 @@ static void free_maps(xwire *x)
     x->model = x->back = None;
     x->show = x->onwin = ON_NONE;
     x->back_ok = x->have_ovb = 0;
+    ed_free(x->ink);
+    ed_free(x->chg);
+    x->ink = x->chg = NULL;
+    x->wok = 0;
 }
 
 /* ---- the rasterizer's image ----------------------------------------- */
 
-static void free_image(xwire *x)
+static void free_image(xwire *x, ximage *p)
 {
-    if (x->img == NULL)
+    if (p->im == NULL)
         return;
 #ifdef ED_HAVE_XSHM
-    if (x->shm) {
-        XShmDetach(x->dpy, &x->si);
-        x->img->data = NULL;
-        XDestroyImage(x->img);
-        shmdt(x->si.shmaddr);
-        x->img = NULL;
-        x->shm = 0;
+    if (p->shm) {
+        XShmDetach(x->dpy, &p->si);
+        p->im->data = NULL;
+        XDestroyImage(p->im);
+        shmdt(p->si.shmaddr);
+        p->im = NULL;
+        p->shm = 0;
         return;
     }
+#else
+    ED_UNUSED(x);
 #endif
-    ed_free(x->img->data);
-    x->img->data = NULL;
-    XDestroyImage(x->img);
-    x->img = NULL;
+    ed_free(p->im->data);
+    p->im->data = NULL;
+    XDestroyImage(p->im);
+    p->im = NULL;
 }
 
 #ifdef ED_HAVE_XSHM
@@ -199,7 +231,7 @@ static int shm_error(Display *dpy, XErrorEvent *ev)
 
 /* The image in memory the server shares: nothing is sent, the server
    reads it.  0 if the server cannot (no MIT-SHM, another machine). */
-static int shm_image(xwire *x)
+static int shm_image(xwire *x, ximage *p)
 {
     XErrorHandler old;
     int major, minor;
@@ -207,42 +239,42 @@ static int shm_image(xwire *x)
 
     if (x->noshm || !XShmQueryVersion(x->dpy, &major, &minor, &pixmaps))
         return 0;
-    x->img = XShmCreateImage(x->dpy, x->pal->visual, (unsigned int)x->depth,
-                             ZPixmap, NULL, &x->si, (unsigned int)x->w,
+    p->im = XShmCreateImage(x->dpy, x->pal->visual, (unsigned int)x->depth,
+                             ZPixmap, NULL, &p->si, (unsigned int)x->w,
                              (unsigned int)x->h);
-    if (x->img == NULL)
+    if (p->im == NULL)
         return 0;
-    x->si.shmid = shmget(IPC_PRIVATE, (size_t)x->img->bytes_per_line *
-                         (size_t)x->img->height, IPC_CREAT | 0600);
-    x->si.shmaddr = x->si.shmid < 0 ? (char *)-1 :
-                    (char *)shmat(x->si.shmid, NULL, 0);
-    if (x->si.shmaddr == (char *)-1) {
-        if (x->si.shmid >= 0)
-            shmctl(x->si.shmid, IPC_RMID, NULL);
-        XDestroyImage(x->img);
-        x->img = NULL;
+    p->si.shmid = shmget(IPC_PRIVATE, (size_t)p->im->bytes_per_line *
+                         (size_t)p->im->height, IPC_CREAT | 0600);
+    p->si.shmaddr = p->si.shmid < 0 ? (char *)-1 :
+                    (char *)shmat(p->si.shmid, NULL, 0);
+    if (p->si.shmaddr == (char *)-1) {
+        if (p->si.shmid >= 0)
+            shmctl(p->si.shmid, IPC_RMID, NULL);
+        XDestroyImage(p->im);
+        p->im = NULL;
         x->noshm = 1;
         return 0;
     }
-    x->img->data = x->si.shmaddr;
-    x->si.readOnly = False;
+    p->im->data = p->si.shmaddr;
+    p->si.readOnly = False;
     XSync(x->dpy, False);
     shm_failed = 0;
     old = XSetErrorHandler(shm_error);
-    XShmAttach(x->dpy, &x->si);
+    XShmAttach(x->dpy, &p->si);
     XSync(x->dpy, False);
     XSetErrorHandler(old);
     /* gone when both sides let go of it, also after a crash */
-    shmctl(x->si.shmid, IPC_RMID, NULL);
+    shmctl(p->si.shmid, IPC_RMID, NULL);
     if (shm_failed) {
-        x->img->data = NULL;
-        XDestroyImage(x->img);
-        shmdt(x->si.shmaddr);
-        x->img = NULL;
+        p->im->data = NULL;
+        XDestroyImage(p->im);
+        shmdt(p->si.shmaddr);
+        p->im = NULL;
         x->noshm = 1;
         return 0;
     }
-    x->shm = 1;
+    p->shm = 1;
     return 1;
 }
 #endif
@@ -254,8 +286,8 @@ int ed_xw_shm(ed_backend *b)
     int major, minor;
     Bool pixmaps;
 
-    if (x->img != NULL)
-        return x->shm;
+    if (x->pic.im != NULL)
+        return x->pic.shm;
     return !x->noshm && XShmQueryVersion(x->dpy, &major, &minor, &pixmaps);
 #else
     ED_UNUSED(x);
@@ -263,38 +295,56 @@ int ed_xw_shm(ed_backend *b)
 #endif
 }
 
-/* The image for a view of this size, and the rasterizer's format. */
-static void make_image(xwire *x)
+/* An image of the view's size.  0: none. */
+static int new_image(xwire *x, ximage *p)
 {
-    int bits, host = ed_host_big_endian() ? MSBFirst : LSBFirst;
-
-    if (x->img != NULL && x->img->width == x->w && x->img->height == x->h)
-        return;
-    free_image(x);
+    if (p->im != NULL && p->im->width == x->w && p->im->height == x->h)
+        return 1;
+    free_image(x, p);
 #ifdef ED_HAVE_XSHM
     /* shared memory holds the server's own byte order */
-    if (shm_image(x) && x->img->bits_per_pixel > 8 &&
-        ImageByteOrder(x->dpy) != host) {
-        free_image(x);
+    if (shm_image(x, p) && p->im->bits_per_pixel > 8 &&
+        ImageByteOrder(x->dpy) != (ed_host_big_endian() ? MSBFirst
+                                                        : LSBFirst)) {
+        free_image(x, p);
         x->noshm = 1;
     }
 #endif
-    if (x->img == NULL) {
-        x->img = XCreateImage(x->dpy, x->pal->visual, (unsigned int)x->depth,
-                              ZPixmap, 0, NULL, (unsigned int)x->w,
-                              (unsigned int)x->h, 32, 0);
-        if (x->img == NULL)
-            return;
-        x->img->data = (char *)ed_malloc((size_t)x->img->bytes_per_line *
-                                         (size_t)x->h);
+    if (p->im == NULL) {
+        p->im = XCreateImage(x->dpy, x->pal->visual, (unsigned int)x->depth,
+                             ZPixmap, 0, NULL, (unsigned int)x->w,
+                             (unsigned int)x->h, 32, 0);
+        if (p->im == NULL)
+            return 0;
+        p->im->data = (char *)ed_malloc((size_t)p->im->bytes_per_line *
+                                        (size_t)x->h);
     }
-    bits = x->img->bits_per_pixel;
+    return 1;
+}
+
+/* Where whole pixels are stored, they are in the host's order: Xlib
+   swaps them if the server wants the other one. */
+static void host_order(ximage *p)
+{
+    if (!p->shm)
+        p->im->byte_order = ed_host_big_endian() ? MSBFirst : LSBFirst;
+}
+
+/* The image for a view of this size, and the rasterizer's format. */
+static void make_image(xwire *x)
+{
+    int bits;
+
+    if (x->pic.im != NULL && x->pic.im->width == x->w &&
+        x->pic.im->height == x->h)
+        return;
+    if (!new_image(x, &x->pic))
+        return;
+    bits = x->pic.im->bits_per_pixel;
     x->direct = (bits == 8 || bits == 16 || bits == 32) &&
                 getenv("ETCHDOWN_NODIRECT") == NULL;      /* (a test) */
-    if (x->direct && !x->shm)
-        x->img->byte_order = host;      /* we store whole pixels; Xlib
-                                           swaps them if the server
-                                           wants the other order */
+    if (x->direct)
+        host_order(&x->pic);
     ed_sw_format(x->sw, x->direct ? bits / 8 : 4, ed_xc_paint, x->pal);
 }
 
@@ -330,7 +380,7 @@ static void add_rect(xwire *x, int rx, int ry, int rw, int rh)
    half size while the view moves).  r becomes the image's rectangle. */
 static void to_image(xwire *x, const unsigned char *src, int stride, int *r)
 {
-    XImage *im = x->img;
+    XImage *im = x->pic.im;
     int z = x->half ? 2 : 1, bpp = x->direct ? im->bits_per_pixel / 8 : 0;
     int sx, sy, dx, dy, i, x1, y1;
     const unsigned char *q;
@@ -383,7 +433,7 @@ static void image_rects(xwire *x)
     const unsigned char *src;
     int r[4 * MAXR], n, i, stride, *q;
 
-    if (x->img == NULL)
+    if (x->pic.im == NULL)
         return;
     n = ed_sw_damage(x->sw, r, MAXR);
     src = ed_sw_data(x->sw, &stride);
@@ -394,22 +444,30 @@ static void image_rects(xwire *x)
     }
 }
 
+/* w x h pixels of p from (sx, sy) on, to (dx, dy) of a drawable */
+static void put(xwire *x, ximage *p, Drawable to, int sx, int sy, int dx,
+                int dy, int w, int h)
+{
+    if (p->im == NULL || w <= 0 || h <= 0)
+        return;
+#ifdef ED_HAVE_XSHM
+    if (p->shm) {
+        XShmPutImage(x->dpy, to, x->gc, p->im, sx, sy, dx, dy,
+                     (unsigned int)w, (unsigned int)h, False);
+        return;
+    }
+#endif
+    XPutImage(x->dpy, to, x->gc, p->im, sx, sy, dx, dy, (unsigned int)w,
+              (unsigned int)h);
+}
+
 /* rectangle r from one of the ON_* to a drawable */
 static void blit(xwire *x, int from, Drawable to, const int *r)
 {
     if (r[2] <= 0 || r[3] <= 0)
         return;
     if (from == ON_IMAGE) {
-        if (x->img == NULL)
-            return;
-#ifdef ED_HAVE_XSHM
-        if (x->shm)
-            XShmPutImage(x->dpy, to, x->gc, x->img, r[0], r[1], r[0], r[1],
-                         (unsigned int)r[2], (unsigned int)r[3], False);
-        else
-#endif
-            XPutImage(x->dpy, to, x->gc, x->img, r[0], r[1], r[0], r[1],
-                      (unsigned int)r[2], (unsigned int)r[3]);
+        put(x, &x->pic, to, r[0], r[1], r[0], r[1], r[2], r[3]);
     } else if (from == ON_MODEL || from == ON_BACK) {
         XCopyArea(x->dpy, from == ON_BACK ? x->back : x->model, to, x->gc,
                   r[0], r[1], (unsigned int)r[2], (unsigned int)r[3], r[0],
@@ -432,6 +490,58 @@ static void xw_resize(ed_backend *b, int w, int h)
                              (unsigned int)h, (unsigned int)x->depth);
     x->w = w;
     x->h = h;
+    x->ink = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
+                                        (size_t)ED_TILES(h), 1);
+    x->chg = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
+                                        (size_t)ED_TILES(h), 1);
+}
+
+/* Does a frame of b's style go to OpenGL, PHIGS or PEX?  X-ray and
+   hidden edges are r_soft's alone. */
+static int by_hw(const xwire *x, const ed_backend *b)
+{
+    return (x->og != NULL || x->ph != NULL || x->px != NULL) &&
+           b->style != ED_STYLE_WIRE && !b->xray && !b->backedges &&
+           !x->pal->mono;
+}
+
+static int xw_part(ed_backend *b, const ed_camera *c, const ed_pbatch *pb,
+                   const int *r)
+{
+    xwire *x = (xwire *)b;
+
+    if (by_hw(x, b))
+        return -1;
+    if (b->style == ED_STYLE_WIRE || b->lod > 0 || x->half ||
+        x->nopart || !x->raster || x->sw == NULL || x->pic.im == NULL ||
+        x->pic.im->width != x->w || x->pic.im->height != x->h)
+        return 0;
+    x->sw->style = b->style;
+    x->sw->xray = b->xray;
+    x->sw->backedges = b->backedges;
+    return x->sw->part(x->sw, c, pb, r);
+}
+
+/* Draw on "model" only in the tiles with lines (lines drawn there go
+   away), and down to row y1. */
+static void clip_ink(xwire *x, int y1)
+{
+    XRectangle xr[MAXCL];
+    int r[4 * MAXCL], n, i, nt = ED_TILES(x->w) * ED_TILES(x->h);
+
+    if (y1 > 0)
+        ed_tile_box(x->ink, x->w, x->h, 0, 0, x->w - 1, y1 - 1);
+    n = ed_tile_rects(x->ink, x->w, x->h, r, MAXCL);
+    for (i = 0; i < n; i++) {
+        xr[i].x = (short)r[4 * i];
+        xr[i].y = (short)r[4 * i + 1];
+        xr[i].width = (unsigned short)r[4 * i + 2];
+        xr[i].height = (unsigned short)r[4 * i + 3];
+    }
+    XSetClipRectangles(x->dpy, x->gc, 0, 0, xr, n, Unsorted);
+    for (i = 0; i < nt; i++)
+        x->chg[i] |= x->ink[i];
+    memset(x->ink, 0, (size_t)nt);
 }
 
 static void fill(xwire *x, unsigned long pix, int y0, int y1)
@@ -487,27 +597,151 @@ static void ph_sky(xwire *x, const ed_bg *bg)
                bg->ground ? ed_sw_rgb(ED_COL_GROUND) : last);
 }
 
+/* Sky down to row hrz, then ground (or the sky's last band). */
+static void sky(xwire *x, int hrz, int ground)
+{
+    const ed_xpal *p = x->pal;
+    int k, n = p->nsky, y0, y1;
+
+    if (n == 0) {
+        fill(x, p->pix[ED_COL_SKY], 0, hrz);
+    } else {
+        /* the gradient spans one view height above the horizon */
+        for (k = 0; k < n; k++) {
+            y0 = k == 0 ? 0 : hrz - (x->h * (n - k)) / n;
+            y1 = hrz - (x->h * (n - k - 1)) / n;
+            fill(x, p->sky[k], y0, y1);
+        }
+    }
+    if (ground)
+        fill(x, p->pix[ED_COL_GROUND], hrz, x->h);
+    else
+        fill(x, n ? p->sky[n - 1] : p->pix[ED_COL_SKY], hrz, x->h);
+}
+
+static void band(XRectangle *r, int x0, int y0, int x1, int y1)
+{
+    r->x = (short)x0;
+    r->y = (short)y0;
+    r->width = (unsigned short)(x1 - x0);
+    r->height = (unsigned short)(y1 - y0);
+}
+
+/* pic s times as large into big: the nearest pixels.  (x0, y0) to
+   (x1, y1) of the view, the last two outside, is where it goes. */
+static int stretch(xwire *x, double s, double ox, double oy, int x0, int y0,
+                   int x1, int y1)
+{
+    int bpp = x->direct ? x->pic.im->bits_per_pixel / 8 : 0;
+    int *col, i, y, sy, last = -1;
+    const char *from;
+    char *to = NULL, *prev;
+
+    if (bpp == 0 || !new_image(x, &x->big))
+        return 0;
+    host_order(&x->big);
+    col = (int *)ed_malloc((size_t)(x1 - x0) * sizeof(int));
+    for (i = x0; i < x1; i++) {
+        col[i - x0] = (int)((i + 0.5 - ox) / s);
+        if (col[i - x0] >= x->w)
+            col[i - x0] = x->w - 1;
+    }
+    for (y = y0; y < y1; y++) {
+        sy = (int)((y + 0.5 - oy) / s);
+        if (sy >= x->h)
+            sy = x->h - 1;
+        prev = to;
+        to = x->big.im->data + (long)y * x->big.im->bytes_per_line +
+             (long)x0 * bpp;
+        if (sy == last) {
+            memcpy(to, prev, (size_t)(x1 - x0) * (size_t)bpp);
+            continue;
+        }
+        last = sy;
+        from = x->pic.im->data + (long)sy * x->pic.im->bytes_per_line;
+        if (bpp == 1) {
+            for (i = 0; i < x1 - x0; i++)
+                to[i] = from[col[i]];
+        } else if (bpp == 2) {
+            for (i = 0; i < x1 - x0; i++)
+                ((ed_u16 *)(void *)to)[i] =
+                    ((const ed_u16 *)(const void *)from)[col[i]];
+        } else {
+            for (i = 0; i < x1 - x0; i++)
+                ((ed_u32 *)(void *)to)[i] =
+                    ((const ed_u32 *)(const void *)from)[col[i]];
+        }
+    }
+    ed_free(col);
+    return 1;
+}
+
+static int xw_again(ed_backend *b, double s, double ox, double oy)
+{
+    xwire *x = (xwire *)b;
+    XRectangle r[4];
+    int x0, y0, x1, y1, dx, dy, n = 0;
+
+    if (!x->raster || x->half || x->pending || x->pic.im == NULL ||
+        x->pic.im->width != x->w || x->pic.im->height != x->h || s <= 0.0 ||
+        fabs(ox) > 30000.0 || fabs(oy) > 30000.0)
+        return 0;
+    dx = (int)floor(ox + 0.5);
+    dy = (int)floor(oy + 0.5);
+    x0 = ED_MAX(dx, 0);
+    y0 = ED_MAX(dy, 0);
+    x1 = (int)ED_MIN(ox + s * x->w + 0.5, (double)x->w);
+    y1 = (int)ED_MIN(oy + s * x->h + 0.5, (double)x->h);
+    if (x0 >= x1 || y0 >= y1)
+        return 0;
+    if (fabs(s - 1.0) < 1e-6) {
+        x1 = ED_MIN(dx + x->w, x->w);
+        y1 = ED_MIN(dy + x->h, x->h);
+        put(x, &x->pic, x->win, x0 - dx, y0 - dy, x0, y0, x1 - x0, y1 - y0);
+    } else {
+        if (!stretch(x, s, ox, oy, x0, y0, x1, y1))
+            return 0;
+        put(x, &x->big, x->win, x0, y0, x0, y0, x1 - x0, y1 - y0);
+    }
+    /* above, below, left and right of it */
+    if (y0 > 0)
+        band(&r[n++], 0, 0, x->w, y0);
+    if (y1 < x->h)
+        band(&r[n++], 0, y1, x->w, x->h);
+    if (x0 > 0)
+        band(&r[n++], 0, y0, x0, y1);
+    if (x1 < x->w)
+        band(&r[n++], x1, y0, x->w, y1);
+    if (n > 0) {
+        XSetClipRectangles(x->dpy, x->gc, 0, 0, r, n, Unsorted);
+        x->mdst = x->win;
+        sky(x, (int)ED_MIN(ED_MAX(oy + s * x->hrz, -1.0), x->h + 1.0),
+            x->ground);
+        XSetClipMask(x->dpy, x->gc, None);
+    }
+    x->onwin = ON_MOVED;
+    x->show = ON_NONE;
+    XSync(x->dpy, False);
+    return 1;
+}
+
 static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 {
     xwire *x = (xwire *)b;
-    const ed_xpal *p = x->pal;
-    int hrz, k, n, y0, y1;
+    int hrz, hw = by_hw(x, b), clip = 0;
 
     x->cam = c;
     x->bg = bg;
-    /* OpenGL or PEX draws faces where it can; X-ray and hidden edges
-       are r_soft's alone */
-    x->oglf = x->og != NULL && b->style != ED_STYLE_WIRE && !b->xray &&
-              !b->backedges && !x->pal->mono;
-    x->phf = !x->oglf && x->ph != NULL && b->style != ED_STYLE_WIRE &&
-             !b->xray && !b->backedges && !x->pal->mono;
-    x->pexf = !x->oglf && !x->phf && x->px != NULL &&
-              b->style != ED_STYLE_WIRE && !b->xray && !b->backedges &&
-              !x->pal->mono;
-    x->raster = b->style != ED_STYLE_WIRE && !x->pexf && !x->oglf &&
-                !x->phf;
+    x->pvof = NULL;
+    x->wpb = NULL;
+    x->oglf = hw && x->og != NULL;
+    x->phf = hw && !x->oglf && x->ph != NULL;
+    x->pexf = hw && !x->oglf && !x->phf;
+    x->raster = b->style != ED_STYLE_WIRE && !hw;
     x->mchg = x->raster ? 2 : 1;
     x->mdst = x->model;
+    hrz = bg->horizon < -1.0 ? -1 : bg->horizon > x->h + 1.0 ? x->h + 1
+                                                       : (int)bg->horizon;
     if (x->oglf) {
         ed_og_begin(x->og, c, b->style);
         og_sky(x, bg);
@@ -547,33 +781,35 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
             x->sw->begin(x->sw, &x->hcam, &x->hbg);
         } else {
             x->sw->resize(x->sw, x->w, x->h);
-            if (x->direct && x->img != NULL)
-                ed_sw_target(x->sw, (unsigned char *)x->img->data,
-                             x->img->bytes_per_line);
+            if (x->direct && x->pic.im != NULL)
+                ed_sw_target(x->sw, (unsigned char *)x->pic.im->data,
+                             x->pic.im->bytes_per_line);
             else
                 ed_sw_target(x->sw, NULL, 0);
             x->sw->begin(x->sw, c, bg);
         }
+        x->hrz = hrz;
+        x->ground = bg->ground;
         x->pending = 1;
         return;
     }
-    hrz = bg->horizon < -1.0 ? -1 : bg->horizon > x->h + 1.0 ? x->h + 1
-                                                       : (int)bg->horizon;
-    n = p->nsky;
-    if (n == 0) {
-        fill(x, p->pix[ED_COL_SKY], 0, hrz);
-    } else {
-        /* the gradient spans one view height above the horizon */
-        for (k = 0; k < n; k++) {
-            y0 = k == 0 ? 0 : hrz - (x->h * (n - k)) / n;
-            y1 = hrz - (x->h * (n - k - 1)) / n;
-            fill(x, p->sky[k], y0, y1);
+    if (!x->pexf) {
+        /* the rest has the right sky and ground from before */
+        if (x->wok && x->wground == bg->ground && !x->nopart) {
+            clip_ink(x, hrz == x->whrz ? 0 : ED_MAX(hrz, x->whrz));
+            x->mchg = 3;
+            clip = 1;
+        } else {
+            memset(x->ink, 0, (size_t)ED_TILES(x->w) *
+                   (size_t)ED_TILES(x->h));
         }
+        x->wok = 1;
+        x->whrz = hrz;
+        x->wground = bg->ground;
     }
-    if (bg->ground)
-        fill(x, p->pix[ED_COL_GROUND], hrz, x->h);
-    else
-        fill(x, n ? p->sky[n - 1] : p->pix[ED_COL_SKY], hrz, x->h);
+    sky(x, hrz, bg->ground);
+    if (clip)
+        XSetClipMask(x->dpy, x->gc, None);
 }
 
 static void grow(xwire *x, int nv)
@@ -589,9 +825,10 @@ static void grow(xwire *x, int nv)
     x->in = (char *)ed_malloc(x->cap);
 }
 
+/* (within the guard bands) */
 static short px(double v)
 {
-    return (short)floor(v + 0.5);
+    return (short)((int)(v + 32768.5) - 32768);
 }
 
 /* ---- filled polygons ---------------------------------------------- */
@@ -692,6 +929,35 @@ static int loop_pts(xwire *x, const ed_pbatch *pb, const int *idx, int n,
     return m + 1;
 }
 
+/* Wireframe as a stand-in for faces: the polygons that closed solids
+   hide, for lines(). */
+static void far_faces(xwire *x, const ed_pbatch *pb)
+{
+    const ed_camera *c = x->cam;
+    const double *q;
+    double z0, z1, away;
+    int p;
+
+    if (pb == NULL || pb->np <= 0 || pb->cls == NULL || pb->pl == NULL ||
+        ed_gv_range(c, pb, &z0, &z1))
+        return;
+    if (pb->np > x->capfar) {
+        x->capfar = pb->np + pb->np / 2;
+        ed_free(x->far);
+        x->far = (unsigned char *)ed_malloc((size_t)x->capfar);
+    }
+    for (p = 0, q = pb->pl; p < pb->np; p++, q += 4) {
+        /* > 0: its back is to the eye */
+        if (c->ortho)
+            away = q[0] * c->fwd.x + q[1] * c->fwd.y + q[2] * c->fwd.z;
+        else
+            away = q[3] - q[0] * c->eye.x - q[1] * c->eye.y -
+                   q[2] * c->eye.z;
+        x->far[p] = (unsigned char)ed_gv_culled(pb->cls[p], away > 0.0, 0);
+    }
+    x->wpb = pb;
+}
+
 static void xw_faces(ed_backend *b, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
@@ -704,12 +970,14 @@ static void xw_faces(ed_backend *b, const ed_pbatch *pb)
         ed_px_faces(x->px, pb);
     else if (x->raster)
         x->sw->faces(x->sw, pb);
+    else if (b->standin && x->wpb == NULL && !b->xray && !b->backedges)
+        far_faces(x, pb);
 }
 
 static void xw_polys(ed_backend *b, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
-    int p, l, k = 0, off = 0, n, at;
+    int p, l, k = 0, off = 0, n, at, x0, y0, x1, y1;
 
     if (x->oglf) {
         ed_og_polys(x->og, pb);
@@ -746,6 +1014,15 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
             x->pt[at] = x->pt[0];
             XFillPolygon(x->dpy, x->model, x->gc, x->pt, at + 1, Complex,
                          CoordModeOrigin);
+            x0 = y0 = 32767;
+            x1 = y1 = -32767;
+            for (n = 0; n < at; n++) {
+                x0 = ED_MIN(x0, x->pt[n].x);
+                y0 = ED_MIN(y0, x->pt[n].y);
+                x1 = ED_MAX(x1, x->pt[n].x);
+                y1 = ED_MAX(y1, x->pt[n].y);
+            }
+            ed_tile_box(x->ink, x->w, x->h, x0, y0, x1, y1);
         }
     }
     XSetFillStyle(x->dpy, x->gc, FillSolid);
@@ -753,8 +1030,14 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
 
 static int flush(xwire *x, int n)
 {
+    const XSegment *s = x->seg;
+    int i;
+
     if (n > 0)
         XDrawSegments(x->dpy, x->model, x->gc, x->seg, n);
+    for (i = 0; i < n; i++, s++)
+        ed_tile_line(x->ink, x->w, x->h, s->x1, s->y1, s->x2, s->y2,
+                     x->wide);
     return !(x->b.interruptible && x->b.poll != NULL &&
              x->b.poll(x->b.poll_arg));
 }
@@ -766,7 +1049,8 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     double *v, sx, sy, o[4];
     double xmin = -ED_CAM_GUARD, ymin = -ED_CAM_GUARD;
     double xmax = c->w + ED_CAM_GUARD, ymax = c->h + ED_CAM_GUARD;
-    int i, a, z, n = 0;
+    const int *ef = NULL;
+    int i, a, z, first, n = 0;
 
     if (x->oglf)
         return ed_og_lines(x->og, lb, b->interruptible ? b->poll : NULL,
@@ -785,11 +1069,20 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     if (lb->ne <= 0)
         return 1;
     set_pen(x, x->pal->pix[lb->color], lb->dash, lb->width);
+    x->wide = lb->width > 1 ? lb->width / 2 + 1 : 1;
+    if (x->wpb != NULL && lb->key != 0 && lb->key == x->wpb->key)
+        ef = lb->ef;
 
     /* Transform each vertex once, however many edges use it
-       (ARCHITECTURE 7.4). */
-    grow(x, lb->nv);
-    for (i = 0; i < lb->nv; i++) {
+       (ARCHITECTURE 7.4), also those of the batches after this one. */
+    first = x->pvof == lb->v ? x->npv : 0;
+    if (lb->nv > x->cap) {
+        grow(x, lb->nv);
+        first = 0;
+    }
+    x->pvof = lb->v;
+    x->npv = first > lb->nv ? first : lb->nv;
+    for (i = first; i < lb->nv; i++) {
         v = x->pv + 3 * i;
         ed_cam_to_view(c, lb->v[i], v);
         x->in[i] = 0;
@@ -810,6 +1103,9 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     }
 
     for (i = 0; i < lb->ne; i++) {
+        if (ef != NULL && ef[2 * i] >= 0 && ef[2 * i + 1] >= 0 &&
+            x->far[ef[2 * i]] && x->far[ef[2 * i + 1]])
+            continue;
         a = lb->e[2 * i];
         z = lb->e[2 * i + 1];
         if (x->in[a] && x->in[z]) {
@@ -1023,7 +1319,7 @@ static void win_compose(xwire *x, const ed_oitem *o, int n)
 static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
 {
     xwire *x = (xwire *)b;
-    int i, nb[4], all[4], src;
+    int i, n0, nb[4], all[4], src;
 
     if (x->phf || x->pexf || (x->oglf && ed_og_shows(x->og))) {
         win_compose(x, o, n);
@@ -1039,11 +1335,22 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
         if (x->sw == NULL)
             x->sw = ed_sw_create(x->w, x->h);   /* make_image() sets it */
         make_image(x);
-        if (x->img != NULL)
-            ed_og_end(x->og, x->img);
+        if (x->pic.im != NULL)
+            ed_og_end(x->og, x->pic.im);
         x->pend = 0;
         x->full = 1;
         x->glimg = 1;
+    }
+    if (x->mchg == 3) {
+        n0 = ED_TILES(x->w) * ED_TILES(x->h);
+        for (i = 0; i < n0; i++)
+            x->chg[i] |= x->ink[i];
+        if (!x->full) {
+            x->npr = ed_tile_rects(x->chg, x->w, x->h, x->pr, MAXR - 2);
+            if (x->npr == 1 && x->pr[2] == x->w && x->pr[3] == x->h)
+                x->full = 1;
+        }
+        memset(x->chg, 0, (size_t)n0);
     }
     if (x->raster && x->pending) {
         image_rects(x);             /* what changed, into pr */
@@ -1134,7 +1441,7 @@ static void xw_expose(ed_backend *b, int ex, int ey, int ew, int eh)
     if (x->glimg && (x->onwin == ON_IMAGE ||
                      (x->onwin == ON_BACK && x->backsrc == ON_IMAGE)))
         b->stale = 1;       /* OpenGL drew nothing where it was covered */
-    if (x->onwin == ON_WIN)
+    if (x->onwin == ON_WIN || x->onwin == ON_MOVED)
         b->stale = 1;       /* ... nor PHIGS nor PEX */
 }
 
@@ -1143,7 +1450,8 @@ static void xw_close(ed_backend *b)
     xwire *x = (xwire *)b;
 
     free_maps(x);
-    free_image(x);
+    free_image(x, &x->pic);
+    free_image(x, &x->big);
     if (x->sw != NULL)
         x->sw->close(x->sw);
     ed_px_close(x->px);
@@ -1159,6 +1467,7 @@ static void xw_close(ed_backend *b)
     ed_free(x->pv);
     ed_free(x->ps);
     ed_free(x->in);
+    ed_free(x->far);
     ed_free(x);
 }
 
@@ -1224,6 +1533,8 @@ ed_backend *ed_xw_create(Display *dpy, Window win, int depth,
 
     x->b.name = "xwire";
     x->b.resize = xw_resize;
+    x->b.part = xw_part;
+    x->b.again = xw_again;
     x->b.begin = xw_begin;
     x->b.faces = xw_faces;
     x->b.polys = xw_polys;

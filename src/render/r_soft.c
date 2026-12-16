@@ -16,6 +16,11 @@
  *   edges are walked in 16.16 fixed point (x and the depth on the edge
  *   step by an add a row), a line's depth likewise.  Floating point is
  *   left for the setup of a face (its plane) and of an edge.
+ * - Nearly every face has two edges on each row: one walks down its
+ *   left side, one down its right (fill_two).  Only the others, with
+ *   holes or notches, sort the crossings of a row (fill_poly).
+ * - The depth buffer is not cleared: each frame's depths lie above the
+ *   last one's, until the numbers run out (every ZFRAMES frames).
  * - Each vertex is projected once a frame, however many faces and edges
  *   use it.
  * - Pixels in the display's own format, colors as 4 x 4 patterns
@@ -30,6 +35,10 @@
  *   are left alone, and ed_sw_damage() names the tiles the caller must
  *   send to the display.  A model that covers a quarter of the view
  *   costs a quarter.
+ * - While an edit goes on (Push/Pull, Move) the camera stands still and
+ *   little changes: ed_backend.part() names a rectangle, and the frame
+ *   is drawn in it alone, pixel for pixel what a whole frame shows
+ *   there.
  *
  * Shaded faces are flat: white in front, blue-grey behind (UX_SPEC
  * 4.1), lit by one light from the upper left of the viewer.  Edges are
@@ -42,17 +51,23 @@
 #include <math.h>
 #include "port/ed_port.h"
 #include "render/r_soft.h"
+#include "render/tiles.h"
 
 #define PGUARD 2000.0
 #define GLYPH  4
 #define TIP_W  6                /* tooltip box: pixels per character */
 #define TIP_H  15
 
-#define TSHIFT 5                /* tiles of 32 x 32 pixels */
-#define TSIZE  (1 << TSHIFT)
-#define ZMAX   536870912.0      /* 2^29 depth steps over the model */
-#define ZEDGE  8192             /* an edge this far behind still shows */
-#define ZSAME  64               /* the same surface, drawn again */
+#define TSHIFT ED_TSHIFT        /* tiles of 32 x 32 pixels */
+#define TSIZE  ED_TSIZE
+#define ZMAX   268435456.0      /* 2^28 depth steps over the model */
+#define ZEDGE  4096             /* an edge this far behind still shows */
+#define ZSAME  2048             /* the same surface, drawn again */
+#define ZFRAMES 6               /* frames from one clear to the next, */
+#define ZFRAME 268440000.0      /* each this far above the last */
+#define ZLIM   1879048192.0     /* no depth is above this (7 * 2^28) */
+#define ZSTEEP 67108864.0       /* a face steeper than this a pixel is
+                                   nearly edge on: fill_poly() */
 #define NPAINT 64               /* paints kept (a power of two) */
 
 static const unsigned long rgb_of[ED_NCOL] = {
@@ -78,12 +93,14 @@ typedef struct {
 } pslot;
 
 #define RAMP  64                /* light levels of a smooth face */
+#define RPAD  16                /* and the first and last again this often,
+                                   so fill_two() needs no test */
 #define NRAMP 16                /* ramps kept (a power of two) */
 
 typedef struct {
     unsigned long key;          /* the base color, | 1 << 24 faded */
     int           used;
-    ed_paint      pt[RAMP];
+    ed_paint      pt[RAMP + 2 * RPAD];
 } rslot;
 
 #define VF_FRONT 1              /* in front of the eye: a pixel */
@@ -97,6 +114,26 @@ struct sedge {
     ed_i32 x, dx, z, dz;
 };
 
+/* one side of a face with two edges a row: the edge at the row being
+   drawn, and how it goes on */
+struct side {
+    int    i, dir, left;    /* the corner it runs to; the way round the
+                               loop; how many edges may still come */
+    int    y0, y1;          /* its rows in the view */
+    ed_i32 x, dx;
+};
+
+/* such a face, for the loops over its pixels */
+struct two {
+    const double *px;       /* its corners, and the first row below each */
+    const int    *ry;
+    int           n;
+    struct side   a, b;
+    int           y, y1, k;         /* rows; the column z and l are for */
+    ed_u32        z, dzx, dzy;      /* depth, and its steps */
+    ed_u32        l, dlx, dly;      /* smooth: light level, 16.16 */
+};
+
 typedef struct {
     ed_backend       b;
     int              w, h, bpp, stride;
@@ -108,6 +145,7 @@ typedef struct {
     double          *cl[2];
     int              capcl;
     double          *px;                /* projected loop points, x y */
+    int             *ry;                /* ... and the first row below */
     int              cappx;
     int             *lo;                /* loops of one polygon */
     int              caplo;
@@ -119,6 +157,7 @@ typedef struct {
     int              mono, flat;
     const ed_paint  *rp;                /* the smooth face's ramp, */
     double           la, lb, lc;        /* its level over the screen */
+    double           lw[3];             /* to the light, in the world */
 
     /* depth (Hidden Line, Shaded) */
     ed_i32          *zb;                /* larger is nearer; 0: nothing */
@@ -128,11 +167,14 @@ typedef struct {
     int              lback;             /* these lines show dashed where
                                            hidden (Back Edges) */
     double           wbase, wscale;     /* depth -> integer steps */
+    double           zoff;              /* this frame's depths start here */
+    int              zframe;            /* frames since the clear */
     int              zready;
     double          *vv;                /* this frame's vertices: 6 each */
     unsigned char   *vf;                /* ... VF_* */
     ed_i32          *vi;                /* ... pixel x, y and depth */
     int              capvv, vn;
+    int              vready;            /* part() filled the table */
     int              among;             /* the eye is among them: the far
                                            side of a solid may show */
     const ed_v3     *vsrc;
@@ -140,14 +182,25 @@ typedef struct {
     double          *fpl;               /* ... and its plane */
     int              capfo, nfo;        /* nfo: this frame's polygons */
     struct sedge    *se;                /* the edges of one polygon */
+    struct sedge   **so, **sa;          /* by first row; on this row */
     int              capse;
 
     /* the background, and what changed */
     int              hrz, ground;
     unsigned long   *bgrow, *bgnew;     /* each row's background color */
     int              tw, th;
-    unsigned char   *td, *tu;           /* tiles: touched; to send */
+    unsigned char   *td, *tu;           /* tiles: touched; to send; */
+    unsigned char   *tz;                /* with depths since the clear */
     int              fresh;             /* draw everything again */
+
+    /* where faces and lines draw: the view, or part()'s rectangle */
+    int              cx0, cy0, cx1, cy1;
+    int              part;              /* 2: the next frame, 1: this one */
+    ed_camera        lcam;              /* the last frame's camera, */
+    double           zlo, zhi;          /* its depth range, 1/z or -z, */
+    int              nxv;               /* ... the banana in it */
+    int              zwide;             /* leave room around the range: an
+                                           edit has just outgrown it */
 } soft;
 
 /* ---- pixels -------------------------------------------------------- */
@@ -194,7 +247,7 @@ static void store(const soft *s, unsigned char *q, ed_u32 v)
 
 static void put(soft *s, int x, int y, const ed_paint *pt)
 {
-    if (x < 0 || y < 0 || x >= s->w || y >= s->h)
+    if (x < s->cx0 || y < s->cy0 || x >= s->cx1 || y >= s->cy1)
         return;
     store(s, s->cur + (long)y * s->stride + (long)x * s->bpp,
           pt->p[((y & 3) << 2) | (x & 3)]);
@@ -321,13 +374,22 @@ static void release(soft *s)
     ed_free(s->zb);
     ed_free(s->td);
     ed_free(s->tu);
+    ed_free(s->tz);
     ed_free(s->bgrow);
     ed_free(s->bgnew);
     s->own = s->out = s->rgb = NULL;
     s->zb = NULL;
-    s->td = s->tu = NULL;
+    s->td = s->tu = s->tz = NULL;
     s->bgrow = s->bgnew = NULL;
     s->outsz = 0;
+}
+
+/* draw in all of the view */
+static void whole(soft *s)
+{
+    s->cx0 = s->cy0 = s->part = 0;
+    s->cx1 = s->w;
+    s->cy1 = s->h;
 }
 
 static void alloc(soft *s, int w, int h)
@@ -342,9 +404,11 @@ static void alloc(soft *s, int w, int h)
     s->th = (h + TSIZE - 1) >> TSHIFT;
     s->td = (unsigned char *)ed_calloc((size_t)s->tw * s->th, 1);
     s->tu = (unsigned char *)ed_calloc((size_t)s->tw * s->th, 1);
+    s->tz = (unsigned char *)ed_calloc((size_t)s->tw * s->th, 1);
     s->bgrow = (unsigned long *)ed_malloc((size_t)h * sizeof(unsigned long));
     s->bgnew = (unsigned long *)ed_malloc((size_t)h * sizeof(unsigned long));
     s->fresh = 1;
+    whole(s);
 }
 
 static void sw_resize(ed_backend *b, int w, int h)
@@ -441,6 +505,44 @@ static void touch(soft *s, int x0, int y0, int x1, int y1)
             s->td[ty * s->tw + tx] = 1;
 }
 
+/* the depth buffer to 0 where it is not */
+static void clear_depth(soft *s)
+{
+    int tx, ty, y, x0, x1, y1;
+
+    for (ty = 0; ty < s->th; ty++) {
+        y1 = (ty << TSHIFT) + TSIZE > s->h ? s->h : (ty << TSHIFT) + TSIZE;
+        for (tx = 0; tx < s->tw; tx++) {
+            if (!s->tz[ty * s->tw + tx])
+                continue;
+            x0 = tx << TSHIFT;
+            for (; tx < s->tw && s->tz[ty * s->tw + tx]; tx++)
+                s->tz[ty * s->tw + tx] = 0;
+            x1 = tx << TSHIFT > s->w ? s->w : tx << TSHIFT;
+            for (y = ty << TSHIFT; y < y1; y++)
+                memset(s->zb + (long)y * s->w + x0, 0,
+                       (size_t)(x1 - x0) * sizeof(ed_i32));
+        }
+    }
+    s->zframe = 0;
+}
+
+/* part()'s rectangle back to the background, with nothing in it; its
+   depths will be in the range of the rest */
+static void begin_part(soft *s)
+{
+    int y, ty, tx;
+
+    for (y = s->cy0; y < s->cy1; y++) {
+        row_fill(s, s->mod, y, s->cx0, s->cx1, paint(s, s->bgrow[y]));
+        memset(s->zb + (long)y * s->w + s->cx0, 0,
+               (size_t)(s->cx1 - s->cx0) * sizeof(ed_i32));
+    }
+    for (ty = s->cy0 >> TSHIFT; ty <= (s->cy1 - 1) >> TSHIFT; ty++)
+        for (tx = s->cx0 >> TSHIFT; tx <= (s->cx1 - 1) >> TSHIFT; tx++)
+            s->tu[ty * s->tw + tx] = 1;
+}
+
 static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 {
     soft *s = (soft *)b;
@@ -449,6 +551,19 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 
     s->cam = c;
     s->cur = s->mod;
+    s->lback = 0;
+    s->zready = 0;
+    s->nfo = 0;
+    if (s->part == 2) {                 /* part() was just called */
+        s->part = 1;
+        begin_part(s);
+        return;
+    }
+    whole(s);
+    s->vready = 0;
+    if (!ed_cam_same(c, &s->lcam))
+        s->zwide = 0;
+    s->lcam = *c;
     if (depth != s->depth || b->style != s->style ||
         (depth && b->xray) != s->xray || (depth && b->backedges) != s->back)
         s->fresh = 1;
@@ -456,10 +571,7 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     s->style = b->style;
     s->xray = depth && b->xray;
     s->back = depth && b->backedges;
-    s->lback = 0;
-    s->zready = 0;
     s->vsrc = NULL;
-    s->nfo = 0;
     s->hrz = bg->horizon < -1.0 ? -1 : bg->horizon > s->h + 1.0 ? s->h + 1
                                                           : (int)bg->horizon;
     s->ground = bg->ground;
@@ -477,6 +589,9 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
         }
         if (depth)
             memset(s->zb, 0, (size_t)s->w * s->h * sizeof(ed_i32));
+        s->zframe = 0;
+        s->zoff = 0.0;
+        memset(s->tz, 0, (size_t)n);
         memset(s->td, 0, (size_t)n);
         memset(s->tu, 1, (size_t)n);
         s->fresh = !depth;              /* after Wireframe: all again */
@@ -484,7 +599,7 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     }
 
     /* the tiles touched since the last frame, a run of them at a time:
-       background, no depth */
+       background.  Their depths stay: this frame's are all nearer. */
     for (ty = 0; ty < s->th; ty++) {
         y1 = (ty << TSHIFT) + TSIZE > s->h ? s->h : (ty << TSHIFT) + TSIZE;
         for (tx = 0; tx < s->tw; tx++) {
@@ -493,16 +608,16 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
             x0 = tx << TSHIFT;
             for (; tx < s->tw && s->td[ty * s->tw + tx]; tx++) {
                 s->td[ty * s->tw + tx] = 0;
-                s->tu[ty * s->tw + tx] = 1;
+                s->tu[ty * s->tw + tx] = s->tz[ty * s->tw + tx] = 1;
             }
             x1 = tx << TSHIFT > s->w ? s->w : tx << TSHIFT;
-            for (y = ty << TSHIFT; y < y1; y++) {
+            for (y = ty << TSHIFT; y < y1; y++)
                 row_fill(s, s->mod, y, x0, x1, paint(s, s->bgnew[y]));
-                memset(s->zb + (long)y * s->w + x0, 0,
-                       (size_t)(x1 - x0) * sizeof(ed_i32));
-            }
         }
     }
+    if (++s->zframe >= ZFRAMES)
+        clear_depth(s);
+    s->zoff = s->zframe * ZFRAME;
     /* rows whose background changed: the horizon moved */
     for (y = 0; y < s->h; y++) {
         if (s->bgnew[y] == s->bgrow[y])
@@ -513,51 +628,11 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     }
 }
 
-/* Rectangles for the tiles to send: on each tile row the runs of them
-   (runs with up to gap clean tiles between count as one); a row with one
-   run like the row above makes that rectangle taller.  -1: more than
-   max. */
-static int tile_rects(const soft *s, int gap, int *r, int max)
-{
-    const unsigned char *row;
-    int tx, ty, n = 0, runs, x0, x1, k, last = -1, cur = -1;
-
-    for (ty = 0; ty < s->th; ty++) {
-        row = s->tu + ty * s->tw;
-        runs = 0;
-        for (tx = 0; tx < s->tw; tx++) {
-            if (!row[tx])
-                continue;
-            x0 = x1 = tx;
-            for (k = tx + 1; k < s->tw && k - x1 <= gap + 1; k++)
-                if (row[k])
-                    x1 = k;
-            tx = x1;
-            if (runs == 0 && last >= 0 && r[4 * last] == x0 << TSHIFT &&
-                r[4 * last + 2] == (x1 - x0 + 1) << TSHIFT) {
-                cur = last;
-                r[4 * cur + 3] += TSIZE;
-            } else {
-                if (n >= max)
-                    return -1;
-                cur = n++;
-                r[4 * cur] = x0 << TSHIFT;
-                r[4 * cur + 1] = ty << TSHIFT;
-                r[4 * cur + 2] = (x1 - x0 + 1) << TSHIFT;
-                r[4 * cur + 3] = TSIZE;
-            }
-            runs++;
-        }
-        last = runs == 1 ? cur : -1;
-    }
-    return n;
-}
-
 int ed_sw_damage(ed_backend *b, int *r, int max)
 {
     soft *s = (soft *)b;
     long i, nt = (long)s->tw * s->th;
-    int n, k;
+    int n;
 
     /* also the tiles this frame touched (they stay touched: the next
        frame puts them back) */
@@ -566,24 +641,8 @@ int ed_sw_damage(ed_backend *b, int *r, int max)
             s->td[i] = 2;
             s->tu[i] = 1;
         }
-    n = tile_rects(s, 1, r, max);
-    if (n < 0)
-        n = tile_rects(s, s->tw, r, max);       /* one a row */
+    n = ed_tile_rects(s->tu, s->w, s->h, r, max);
     memset(s->tu, 0, (size_t)nt);
-    if (n < 0) {
-        if (max < 1)
-            return 0;
-        r[0] = r[1] = 0;
-        r[2] = s->w;
-        r[3] = s->h;
-        return 1;
-    }
-    for (k = 0; k < n; k++) {           /* the last tiles are cut off */
-        if (r[4 * k] + r[4 * k + 2] > s->w)
-            r[4 * k + 2] = s->w - r[4 * k];
-        if (r[4 * k + 1] + r[4 * k + 3] > s->h)
-            r[4 * k + 3] = s->h - r[4 * k + 1];
-    }
     return n;
 }
 
@@ -617,26 +676,29 @@ static double zsteps(const soft *s, double w)
     return (w - s->wbase) * s->wscale + 1.0;
 }
 
-static ed_i32 zfix(double v)
+/* ... and as one, in this frame's range */
+static ed_i32 zfix(const soft *s, double v)
 {
     if (v < 1.0)
-        return 1;
-    if (v > ZMAX + 1.0)
-        return (ed_i32)ZMAX + 1;
-    return (ed_i32)v;
+        v = 1.0;
+    else if (v > ZMAX + 1.0)
+        v = ZMAX + 1.0;
+    return (ed_i32)(v + s->zoff);
 }
 
 /* All of v worked out once for this frame, however many faces and edges
    use a vertex; the depth range of the picture from it and from the nx
-   points x in front of the eye (what a later faces() call draws). */
-static void view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
-                     int nx)
+   points x in front of the eye (what a later faces() call draws).
+   keep: the last frame's range stays; returns 0 if it does not hold
+   them. */
+static int view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
+                    int nx, int keep)
 {
     const ed_camera *c = s->cam;
     double zmin = 1e300, zmax = -1e300, w0, w1, pad, *q, t[6];
     double gx = c->w + PGUARD, gy = c->h + PGUARD, xm = c->w - 1.0;
     double ym = c->h - 1.0;
-    int i;
+    int i, among;
 
     if (nv > s->capvv) {
         s->capvv = nv + nv / 2 + 64;
@@ -665,7 +727,10 @@ static void view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
             if (t[2] > zmax)
                 zmax = t[2];
         }
-    s->among = !c->ortho && zmin < c->near_d;
+    among = !c->ortho && zmin < c->near_d;
+    if (keep && among != s->among)
+        return 0;
+    s->among = among;
     if (c->ortho) {
         w0 = -zmax;
         w1 = -zmin;
@@ -677,10 +742,16 @@ static void view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
         w0 = 1.0 / zmax;
         w1 = 1.0 / zmin;
     }
-    pad = (w1 - w0) * 0.01 + fabs(w1) * 1e-9 + 1e-30;
-    s->wbase = w0 - pad;
-    s->wscale = ZMAX / (w1 - w0 + 2.0 * pad);
-    s->zready = 1;
+    if (keep) {
+        if (w0 < s->zlo || w1 > s->zhi)
+            return 0;
+    } else {
+        pad = (w1 - w0) * (s->zwide ? 0.3 : 0.01) + fabs(w1) * 1e-9 + 1e-30;
+        s->wbase = w0 - pad;
+        s->wscale = ZMAX / (w1 - w0 + 2.0 * pad);
+        s->zlo = w0 - 0.99 * pad;
+        s->zhi = w1 + 0.99 * pad;
+    }
     /* the pixel and depth of each as whole numbers: an edge between two
        vertices in the view then needs no floating point */
     for (i = 0, q = s->vv; i < nv; i++, q += 6) {
@@ -692,9 +763,45 @@ static void view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
             s->vf[i] |= VF_IN;
             s->vi[3 * i] = (ed_i32)q[3];
             s->vi[3 * i + 1] = (ed_i32)q[4];
-            s->vi[3 * i + 2] = zfix(zsteps(s, q[5]));
+            s->vi[3 * i + 2] = zfix(s, zsteps(s, q[5]));
         }
     }
+    return 1;
+}
+
+/* The next frame is the last one again but for rectangle r (x0 y0 x1 y1,
+   the last two outside it): draw there alone.  0: it can't be (another
+   camera or style, or a depth range that does not hold the model). */
+static int sw_part(ed_backend *b, const ed_camera *c, const ed_pbatch *pb,
+                   const int *r)
+{
+    soft *s = (soft *)b;
+    int x0 = r[0], y0 = r[1], x1 = r[2], y1 = r[3];
+
+    whole(s);
+    if (!s->depth || s->fresh || s->zb == NULL || b->style != s->style ||
+        (b->xray != 0) != s->xray || (b->backedges != 0) != s->back ||
+        !ed_cam_same(c, &s->lcam) || s->nfo == 0 || pb->np <= 0 ||
+        (pb->nxv > 0) != s->nxv)
+        return 0;
+    s->cam = c;
+    if (!view_all(s, pb->v, pb->nv, pb->xv, pb->nxv, 1)) {
+        s->zwide = 1;
+        return 0;
+    }
+    x0 = x0 < 0 ? 0 : x0;
+    y0 = y0 < 0 ? 0 : y0;
+    x1 = x1 > s->w ? s->w : x1;
+    y1 = y1 > s->h ? s->h : y1;
+    if (x0 >= x1 || y0 >= y1)
+        x0 = y0 = 0, x1 = y1 = 1;       /* nothing shows: one pixel */
+    s->cx0 = x0;
+    s->cy0 = y0;
+    s->cx1 = x1;
+    s->cy1 = y1;
+    s->vready = 1;
+    s->part = 2;                        /* 1 from begin() on */
+    return 1;
 }
 
 /* vertex i of v: from this frame's table, else worked out into tmp;
@@ -764,6 +871,8 @@ static void pxgrow(soft *s, int n)
     s->cappx = 2 * n + 64;
     s->px = (double *)ed_realloc(s->px, (size_t)s->cappx * 2 *
                                  sizeof(double));
+    ed_free(s->ry);
+    s->ry = (int *)ed_malloc((size_t)s->cappx * sizeof(int));
 }
 
 /* One loop as pixels, appended to s->px.  Returns points.  Nearly
@@ -778,7 +887,15 @@ static int loop_pts(soft *s, const ed_pbatch *pb, const int *idx, int n,
     int i, m = n, front;
 
     pxgrow(s, at + n);
-    for (i = 0; i < n; i++) {
+    i = 0;
+    if (pb->v == s->vsrc)
+        for (a = s->px + 2 * at; i < n && (s->vf[idx[i]] & VF_NEAR);
+             i++, a += 2) {
+            q = s->vv + 6 * idx[i];
+            a[0] = q[3];
+            a[1] = q[4];
+        }
+    for (; i < n; i++) {
         q = vget(s, pb->v, idx[i], tmp, &front);
         if (!(front & VF_NEAR))
             break;
@@ -1023,15 +1140,19 @@ static const ed_paint *ramp(soft *s, unsigned long base, int cls)
             rgb = lit(base, AMBIENT + (1.0 - AMBIENT) * i / (RAMP - 1),
                       cls);
             if (s->mkpaint != NULL)
-                s->mkpaint(s->pctx, rgb, &e->pt[i]);
+                s->mkpaint(s->pctx, rgb, &e->pt[RPAD + i]);
             else
                 for (j = 0; j < 16; j++)
-                    e->pt[i].p[j] = (ed_u32)rgb;
+                    e->pt[RPAD + i].p[j] = (ed_u32)rgb;
+        }
+        for (i = 0; i < RPAD; i++) {
+            e->pt[i] = e->pt[RPAD];
+            e->pt[RPAD + RAMP + i] = e->pt[RPAD + RAMP - 1];
         }
         e->key = key;
         e->used = 1;
     }
-    return e->pt;
+    return e->pt + RPAD;
 }
 
 /* One span of a face: pixels k0 .. k1 of the row whose depths start at
@@ -1086,15 +1207,21 @@ static int edges(soft *s, const int *lo, int nl, const double *abc,
     struct sedge *e;
     const double *a, *b, *t;
     double slope, xs;
-    int l, i, n = 0, r0, r1;
+    int l, i, n = 0, r0, r1, gap;
 
     for (l = 0; l < nl; l++)
         n += lo[2 * l + 1];
     if (n > s->capse) {
         s->capse = n + 32;
         ed_free(s->se);
+        ed_free(s->so);
+        ed_free(s->sa);
         s->se = (struct sedge *)ed_malloc((size_t)s->capse *
                                           sizeof(struct sedge));
+        s->so = (struct sedge **)ed_malloc((size_t)s->capse *
+                                           sizeof(struct sedge *));
+        s->sa = (struct sedge **)ed_malloc((size_t)s->capse *
+                                           sizeof(struct sedge *));
     }
     n = 0;
     *ya = s->h;
@@ -1117,6 +1244,8 @@ static int edges(soft *s, const int *lo, int nl, const double *abc,
                 r1 = s->h - 1;
             if (r0 > r1)
                 continue;
+            if (r1 < s->cy0 || r0 >= s->cy1)
+                continue;
             e = &s->se[n++];
             slope = (b[0] - a[0]) / (b[1] - a[1]);
             xs = a[0] + (r0 + 0.5 - a[1]) * slope;
@@ -1126,17 +1255,45 @@ static int edges(soft *s, const int *lo, int nl, const double *abc,
             e->dx = ifix(slope * 65536.0, 1073741824.0);
             if (abc != NULL) {          /* abc: depth in the buffer's steps */
                 e->z = ifix(abc[0] * xs + abc[1] * (r0 + 0.5) + abc[2],
-                            1073741824.0);
+                            ZLIM);
                 e->dz = ifix(abc[0] * slope + abc[1], ZMAX);
             } else {
                 e->z = e->dz = 0;
             }
+            if (r0 < s->cy0) {          /* on to the rectangle's top */
+                e->x += (ed_i32)((ed_u32)(s->cy0 - r0) * (ed_u32)e->dx);
+                e->z += (ed_i32)((ed_u32)(s->cy0 - r0) * (ed_u32)e->dz);
+                e->y0 = r0 = s->cy0;
+            }
+            if (r1 >= s->cy1)
+                e->y1 = r1 = s->cy1 - 1;
             if (r0 < *ya)
                 *ya = r0;
             if (r1 > *yb)
                 *yb = r1;
         }
+    /* by their first row */
+    for (i = 0; i < n; i++)
+        s->so[i] = s->se + i;
+    for (gap = n / 2; gap > 0; gap /= 2)
+        for (i = gap; i < n; i++) {
+            e = s->so[i];
+            for (l = i; l >= gap && s->so[l - gap]->y0 > e->y0; l -= gap)
+                s->so[l] = s->so[l - gap];
+            s->so[l] = e;
+        }
     return n;
+}
+
+/* v modulo 2^32, as fill_two() counts */
+static ed_u32 wrap(double v)
+{
+    if (v >= 2147483648.0 || v < -2147483648.0) {
+        v -= floor(v / 4294967296.0 + 0.5) * 4294967296.0;
+        if (v >= 2147483648.0)
+            v = -2147483648.0;
+    }
+    return (ed_u32)(ed_i32)v;
 }
 
 /* Fill loops lo[0..nl-1] (start, count) of s->px, even-odd.  mode 0: a
@@ -1147,9 +1304,10 @@ static int edges(soft *s, const int *lo, int nl, const double *abc,
 static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
                       const double *abc, int mode)
 {
-    struct sedge *e, *e1;
+    struct sedge *e;
     ed_i32 xs[256], zs[256], dz = 0, x, z, zi, df, m, ad, f, *zp;
-    int yy, i, j, n, k, kmin, kmax, ya, yb, ph;
+    ed_u32 zr = 0, dzy = 0;
+    int yy, i, j, n, k, kmin, kmax, ya, yb, ph, ne, na = 0, nx = 0, steep = 0;
     int bx0 = s->w, bx1 = -1, by0 = s->h, by1 = -1;
     double sabc[3];
     ed_i32 *zrow;
@@ -1158,24 +1316,40 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
     if (mode != 2) {                    /* the plane in depth steps */
         sabc[0] = abc[0] * s->wscale;
         sabc[1] = abc[1] * s->wscale;
-        sabc[2] = (abc[2] - s->wbase) * s->wscale + 1.0;
+        sabc[2] = zsteps(s, abc[2]) + s->zoff;
         dz = ifix(sabc[0] < 0.0 ? sabc[0] - 0.5 : sabc[0] + 0.5, ZMAX);
+        steep = sabc[0] > ZSTEEP || sabc[0] < -ZSTEEP || sabc[1] > ZSTEEP ||
+                sabc[1] < -ZSTEEP;
     }
-    n = edges(s, lo, nl, mode == 2 ? NULL : sabc, &ya, &yb);
-    if (n == 0)
+    ne = edges(s, lo, nl, steep ? sabc : NULL, &ya, &yb);
+    if (ne == 0)
         return;
-    e1 = s->se + n;
     ad = dz < 0 ? -dz : dz;
+    if (mode != 2 && !steep) {
+        /* as fill_two(): whole steps, modulo 2^32, from pixel (0, 0); an
+           edge's own depth is for the faces that are nearly edge on */
+        dzy = (ed_u32)ifix(sabc[1] < 0.0 ? sabc[1] - 0.5 : sabc[1] + 0.5,
+                           ZMAX);
+        zr = wrap(0.5 * sabc[0] + 0.5 * sabc[1] + sabc[2]) +
+             (ed_u32)ya * dzy;
+    }
     zrow = s->zb != NULL ? s->zb + (long)ya * s->w : NULL;
     prow = s->cur + (long)ya * s->stride;
     for (yy = ya; yy <= yb; yy++, prow += s->stride) {
-        if (yy > ya && zrow != NULL)
-            zrow += s->w;
+        if (yy > ya) {
+            zr += dzy;
+            if (zrow != NULL)
+                zrow += s->w;
+        }
         /* the crossings of this row, sorted; each edge on to the next */
+        while (nx < ne && s->so[nx]->y0 <= yy)
+            s->sa[na++] = s->so[nx++];
         n = 0;
-        for (e = s->se; e < e1; e++) {
-            if (yy < e->y0 || yy > e->y1)
+        for (i = k = 0; i < na; i++) {
+            e = s->sa[i];
+            if (yy > e->y1)
                 continue;
+            s->sa[k++] = e;
             x = e->x;
             z = e->z;
             e->x += e->dx;
@@ -1190,6 +1364,7 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
             zs[j] = z;
             n++;
         }
+        na = k;
         if ((mode == 1 || mode == 2) && (yy & 1))
             continue;
         for (i = 0; i + 1 < n; i += 2) {
@@ -1198,21 +1373,23 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
                 continue;
             kmin = xs[i] <= 32768 ? 0 : (int)((xs[i] + 32767) >> 16);
             kmax = (int)((xs[i + 1] + 32767) >> 16) - 1;
-            if (kmax > s->w - 1)
-                kmax = s->w - 1;
+            if (kmin < s->cx0)
+                kmin = s->cx0;
+            if (kmax > s->cx1 - 1)
+                kmax = s->cx1 - 1;
             if (kmin > kmax)
                 continue;
-            /* the depth at the first pixel: on from the crossing */
+            /* the depth at the first pixel */
             df = ((ed_i32)kmin << 16) + 32768 - xs[i];
-            if (mode == 2) {
-                zi = 0;
+            if (!steep) {
+                zi = (ed_i32)(zr + (ed_u32)kmin * (ed_u32)dz);
             } else if (df >= 0 && df < 65536) {
                 f = df >> 1;
                 m = f * (ad >> 15) + ((f * (ad & 0x7FFF)) >> 15);
                 zi = zs[i] + (dz < 0 ? -m : m);
             } else {                    /* the crossing is off the view */
                 zi = ifix((double)zs[i] + (double)df * dz / 65536.0,
-                          1073741824.0);
+                          ZLIM);
             }
             if (mode == 0) {
                 span(s->bpp, zrow, prow, kmin, kmax, zi, dz,
@@ -1278,6 +1455,300 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
         touch(s, bx0, by0, bx1, by1);
 }
 
+/* ---- faces with two edges a row ------------------------------------- */
+
+/* The next edge of side c of face f that has rows in the view, from its
+   first row there.  0: there is none.  An edge runs from its upper end
+   and gets the numbers edges() gives it: faces that share it share its
+   pixels. */
+static int side_next(const struct two *f, struct side *c)
+{
+    const double *a, *b;
+    double slope;
+    int i, r0;
+
+    while (c->left > 0) {
+        i = c->i;
+        c->i += c->dir;
+        if (c->i < 0)
+            c->i = f->n - 1;
+        else if (c->i == f->n)
+            c->i = 0;
+        c->left--;
+        r0 = f->ry[i];
+        c->y1 = f->ry[c->i] - 1;
+        if (r0 > c->y1 || c->y1 < 0)
+            continue;
+        if (r0 < 0)
+            r0 = 0;
+        a = f->px + 2 * i;
+        b = f->px + 2 * c->i;
+        slope = (b[0] - a[0]) / (b[1] - a[1]);
+        c->x = ifix((a[0] + (r0 + 0.5 - a[1]) * slope) * 65536.0,
+                    1073741824.0);
+        c->dx = ifix(slope * 65536.0, 1073741824.0);
+        c->y0 = r0;
+        return 1;
+    }
+    return 0;
+}
+
+/* The rows of face f, for pixels of type T, flat (pt: the paint) or
+   smooth (pt: the ramp from its first RPAD).  Depth and light are sums
+   of whole steps from pixel to pixel and row to row, modulo 2^32: right
+   where the face is, whatever they pass on the way there. */
+#define TWO_ROWS(NAME, T) \
+static void NAME(soft *s, struct two *f, const ed_u32 *pt, int smooth) \
+{ \
+    ed_i32 *zrow = s->zb + (long)f->y * s->w, *zp, zi, dz, li, dl; \
+    unsigned char *prow = s->cur + (long)f->y * s->stride; \
+    ed_u32 z = f->z, l = f->l, pz = 0, pl = 0; \
+    const ed_u32 *pr; \
+    T *p, p0, p1, p2, p3; \
+    int y = f->y, k, kk = f->k, dk, pk = 0, m, w = s->w; \
+    int cx0 = s->cx0, cx1 = s->cx1; \
+    \
+    dz = (ed_i32)f->dzx; \
+    dl = (ed_i32)f->dlx; \
+    for (;;) { \
+        if (f->a.x <= f->b.x) { \
+            k = (int)((f->a.x + 32767) >> 16); \
+            m = (int)((f->b.x + 32767) >> 16); \
+        } else { \
+            k = (int)((f->b.x + 32767) >> 16); \
+            m = (int)((f->a.x + 32767) >> 16); \
+        } \
+        if (k < cx0) \
+            k = cx0; \
+        if (m > cx1) \
+            m = cx1; \
+        dk = k - kk; \
+        if (dk != 0) {              /* to this row's first pixel */ \
+            if (dk != pk) { \
+                pk = dk; \
+                pz = (ed_u32)dk * f->dzx; \
+                pl = (ed_u32)dk * f->dlx; \
+            } \
+            z += pz; \
+            l += pl; \
+            kk = k; \
+        } \
+        m -= k; \
+        if (m > 0) { \
+            zp = zrow + k; \
+            p = (T *)(void *)prow + k; \
+            zi = (ed_i32)z; \
+            pr = pt + ((y & 3) << 2); \
+            if (smooth) { \
+                li = (ed_i32)l; \
+                do { \
+                    if (zi > *zp) { \
+                        *zp = zi; \
+                        *p = (T)pr[((li >> 12) & ~15) | (k & 3)]; \
+                    } \
+                    zi += dz; \
+                    li += dl; \
+                    zp++; \
+                    p++; \
+                    k++; \
+                } while (--m > 0); \
+            } else { \
+                if (m > 7) { \
+                    for (; k & 3; k++, m--, zp++, p++, zi += dz) \
+                        if (zi > *zp) { \
+                            *zp = zi; \
+                            *p = (T)pr[k & 3]; \
+                        } \
+                    p0 = (T)pr[0]; \
+                    p1 = (T)pr[1]; \
+                    p2 = (T)pr[2]; \
+                    p3 = (T)pr[3]; \
+                    for (; m > 3; m -= 4, zp += 4, p += 4) { \
+                        if (zi > zp[0]) { \
+                            zp[0] = zi; \
+                            p[0] = p0; \
+                        } \
+                        zi += dz; \
+                        if (zi > zp[1]) { \
+                            zp[1] = zi; \
+                            p[1] = p1; \
+                        } \
+                        zi += dz; \
+                        if (zi > zp[2]) { \
+                            zp[2] = zi; \
+                            p[2] = p2; \
+                        } \
+                        zi += dz; \
+                        if (zi > zp[3]) { \
+                            zp[3] = zi; \
+                            p[3] = p3; \
+                        } \
+                        zi += dz; \
+                    } \
+                } \
+                for (; m > 0; k++, m--, zp++, p++, zi += dz) \
+                    if (zi > *zp) { \
+                        *zp = zi; \
+                        *p = (T)pr[k & 3]; \
+                    } \
+            } \
+        } \
+        if (++y > f->y1) \
+            return; \
+        zrow += w; \
+        prow += s->stride; \
+        z += f->dzy; \
+        l += f->dly; \
+        if (y <= f->a.y1) \
+            f->a.x += f->a.dx; \
+        else if (!side_next(f, &f->a)) \
+            return; \
+        if (y <= f->b.y1) \
+            f->b.x += f->b.dx; \
+        else if (!side_next(f, &f->b)) \
+            return; \
+    } \
+}
+
+TWO_ROWS(two_rows1, unsigned char)
+TWO_ROWS(two_rows2, ed_u16)
+TWO_ROWS(two_rows4, ed_u32)
+
+/* What loops s->lo[0 .. 2 nl - 1] of s->px are to the view: 0 nothing
+   to draw there, 1 fill_poly's, 2 fill_two's: one loop that goes down
+   once and up once, so every row has two edges.  f is made ready for
+   fill_two, with the columns it can touch in kr. */
+static int face_shape(soft *s, int nl, struct two *f, int *kr)
+{
+    const double *q;
+    double x0, x1;
+    int n, i, r, first, top, y0, y1, sg, last = 0, sg0 = 0, turns = 0;
+
+    if (nl <= 0)
+        return 0;
+    for (i = 0, n = 0; i < nl; i++)
+        n += s->lo[2 * i + 1];
+    q = s->px + 2 * s->lo[0];
+    f->px = q;
+    f->ry = s->ry;
+    f->n = n;
+    x0 = x1 = q[0];
+    first = r = y0 = y1 = iceil(q[1] - 0.5);
+    s->ry[0] = r;
+    top = 0;
+    for (i = 1, q += 2; i < n; i++, q += 2) {
+        if (q[0] < x0)
+            x0 = q[0];
+        else if (q[0] > x1)
+            x1 = q[0];
+        s->ry[i] = iceil(q[1] - 0.5);
+        if (s->ry[i] != r) {
+            sg = s->ry[i] > r ? 1 : -1;
+            r = s->ry[i];
+            if (sg != last) {
+                turns++;
+                last = sg;
+                if (sg0 == 0)
+                    sg0 = sg;
+            }
+            if (r < y0) {
+                y0 = r;
+                top = i;
+            } else if (r > y1) {
+                y1 = r;
+            }
+        }
+    }
+    if (y0 >= y1 || y1 <= s->cy0 || y0 >= s->cy1 || x1 <= s->cx0 ||
+        x0 >= s->cx1)
+        return 0;
+    if (first != r) {                   /* back to the first corner */
+        sg = first > r ? 1 : -1;
+        if (sg != last) {
+            turns++;
+            last = sg;
+        }
+    }
+    if (last != sg0)
+        turns++;
+    if (nl > 1 || turns > 3)
+        return 1;
+    f->y = y0 < 0 ? 0 : y0;
+    f->y1 = y1 > s->cy1 ? s->cy1 - 1 : y1 - 1;
+    f->a.i = f->b.i = top;
+    f->a.dir = 1;
+    f->b.dir = -1;
+    f->a.left = f->b.left = n;
+    kr[0] = x0 < s->cx0 + 1.0 ? s->cx0 : (int)x0 - 1;
+    kr[1] = x1 >= s->cx1 - 1.0 ? s->cx1 - 1 : (int)x1 + 1;
+    return 2;
+}
+
+/* side c on to row y, from the first row of its edge.  0: it ends
+   before that. */
+static int side_to(const struct two *f, struct side *c, int y)
+{
+    while (c->y1 < y)
+        if (!side_next(f, c))
+            return 0;
+    if (y > c->y0)
+        c->x += (ed_i32)((ed_u32)(y - c->y0) * (ed_u32)c->dx);
+    return 1;
+}
+
+/* Fill face f, as fill_poly()'s mode 0, or 5 (smooth).  0: not this way
+   (nearly edge on, or its light too steep), nothing is drawn. */
+static int fill_two(soft *s, struct two *f, const int *kr,
+                    const ed_paint *pt, const double *abc, int smooth)
+{
+    const ed_u32 *pr = pt->p;
+    const double *q;
+    double a = abc[0] * s->wscale, b = abc[1] * s->wscale, l;
+    int i;
+
+    if (a > ZSTEEP || a < -ZSTEEP || b > ZSTEEP || b < -ZSTEEP)
+        return 0;
+    f->l = f->dlx = f->dly = 0;
+    if (smooth) {
+        for (i = 0, q = f->px; i < f->n; i++, q += 2) {
+            l = s->la * q[0] + s->lb * q[1] + s->lc;
+            if (l < 1.0 - RPAD || l > RAMP + RPAD - 2.0)
+                return 0;
+        }
+        pr = pt[-RPAD].p;
+    }
+    if (!side_next(f, &f->a) || !side_next(f, &f->b))
+        return 1;
+    f->k = (int)(((f->a.x < f->b.x ? f->a.x : f->b.x) + 32767) >> 16);
+    if (f->k < 0)
+        f->k = 0;
+    f->dzx = (ed_u32)(ed_i32)(a < 0.0 ? a - 0.5 : a + 0.5);
+    f->dzy = (ed_u32)(ed_i32)(b < 0.0 ? b - 0.5 : b + 0.5);
+    f->z = wrap(a * (f->k + 0.5) + b * (f->y + 0.5) + zsteps(s, abc[2]) +
+                s->zoff);
+    if (smooth) {
+        f->dlx = (ed_u32)(ed_i32)(s->la * 65536.0);
+        f->dly = (ed_u32)(ed_i32)(s->lb * 65536.0);
+        f->l = wrap((s->la * (f->k + 0.5) + s->lb * (f->y + 0.5) + s->lc +
+                     0.5 + RPAD) * 65536.0);
+    }
+    if (f->y < s->cy0) {                /* on to the rectangle's top */
+        if (!side_to(f, &f->a, s->cy0) || !side_to(f, &f->b, s->cy0))
+            return 1;
+        f->z += (ed_u32)(s->cy0 - f->y) * f->dzy;
+        f->l += (ed_u32)(s->cy0 - f->y) * f->dly;
+        f->y = s->cy0;
+    }
+    touch(s, kr[0], f->y, kr[1], f->y1);
+    if (s->bpp == 1)
+        two_rows1(s, f, pr, smooth);
+    else if (s->bpp == 2)
+        two_rows2(s, f, pr, smooth);
+    else
+        two_rows4(s, f, pr, smooth);
+    return 1;
+}
+
 /* Polygon p (its first index at idx[off], nidx of them) is smooth:
    the light level (0 .. RAMP - 1) at its corners, from their normals,
    on its back or front, fitted by a plane over the screen into s->la,
@@ -1285,27 +1756,26 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
 static int smooth_fit(soft *s, const ed_pbatch *pb, int off, int nidx,
                       int back)
 {
-    const ed_camera *c = s->cam;
-    double q[6], nv[3], *xs, sx = 0, sy = 0, sl = 0, mx, my, ml;
+    double tmp[6], *xs, sx = 0, sy = 0, sl = 0, mx, my, ml;
     double xx = 0, xy = 0, yy = 0, xl = 0, yl = 0, dx, dy, dl, det;
-    const double *n;
-    int j;
+    const double *n, *q;
+    int j, fl;
 
     if (nidx < 1)
         return 0;
     clgrow(s, nidx);                    /* x y level each, in cl[0] */
     xs = s->cl[0];
     for (j = 0; j < nidx; j++) {
-        if (!vcalc(s, pb->v[pb->idx[off + j]], q))
+        q = vget(s, pb->v, pb->idx[off + j], tmp, &fl);
+        if (!(fl & VF_FRONT))
             return 0;
         n = pb->vn + 3 * (off + j);
-        nv[0] = n[0] * c->right.x + n[1] * c->right.y + n[2] * c->right.z;
-        nv[1] = n[0] * c->up.x + n[1] * c->up.y + n[2] * c->up.z;
-        nv[2] = n[0] * c->fwd.x + n[1] * c->fwd.y + n[2] * c->fwd.z;
+        dl = n[0] * s->lw[0] + n[1] * s->lw[1] + n[2] * s->lw[2];
+        if (back)
+            dl = -dl;
         xs[3 * j] = q[3];
         xs[3 * j + 1] = q[4];
-        xs[3 * j + 2] = (light_on(nv, back) - AMBIENT) / (1.0 - AMBIENT) *
-                        (RAMP - 1);
+        xs[3 * j + 2] = dl > 0.0 ? dl * (RAMP - 1) : 0.0;
         sx += q[3];
         sy += q[4];
         sl += xs[3 * j + 2];
@@ -1395,7 +1865,10 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
     soft *s = (soft *)b;
     double abc[3], *pl;
     const unsigned long *mr;
-    int p, l, k = 0, off = 0, nl, pass, *fo, cls, back, nidx;
+    const ed_camera *c = s->cam;
+    const ed_paint *pt;
+    struct two f;
+    int p, l, k = 0, off = 0, nl, pass, *fo, cls, back, nidx, shape, kr[2];
 
     if (!s->depth || pb == NULL)
         return;
@@ -1403,7 +1876,11 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
         more_faces(s, pb);
         return;
     }
-    view_all(s, pb->v, pb->nv, pb->xv, pb->nxv);
+    if (!s->vready) {
+        view_all(s, pb->v, pb->nv, pb->xv, pb->nxv, 0);
+        s->nxv = pb->nxv > 0;
+    }
+    s->zready = 1;
     if (pb->np <= 0)
         return;
     if (pb->np > s->capfo) {
@@ -1417,6 +1894,12 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
        the eye sees (2: not drawn, no area; 3: not drawn, the far side
        of a solid) */
     s->nfo = pb->np;
+    s->lw[0] = light[0] * c->right.x + light[1] * c->up.x +
+               light[2] * c->fwd.x;
+    s->lw[1] = light[0] * c->right.y + light[1] * c->up.y +
+               light[2] * c->fwd.y;
+    s->lw[2] = light[0] * c->right.z + light[1] * c->up.z +
+               light[2] * c->fwd.z;
     for (p = 0, fo = s->fo, pl = s->fpl; p < pb->np; p++, fo += 3, pl += 4) {
         fo[0] = k;
         fo[1] = off;
@@ -1441,7 +1924,8 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
             if (fo[2] != pass || !screen_depth(s, pl, abc))
                 continue;
             nl = poly_loops(s, pb, p, fo[0], fo[1]);
-            if (nl <= 0)
+            shape = face_shape(s, nl, &f, kr);
+            if (shape == 0)
                 continue;
             cls = pb->cls != NULL ? pb->cls[p] : 0;
             mr = pb->mrgb != NULL ? pb->mrgb + 2 * p : NULL;
@@ -1451,11 +1935,14 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
                 (b->style == ED_STYLE_SHADED || b->style == ED_STYLE_MONO)
                 && smooth_fit(s, pb, fo[1], nidx, pass)) {
                 s->rp = ramp(s, side_base(pass, b->style, mr), cls);
-                fill_poly(s, s->lo, nl, s->rp, abc, 5);
+                if (shape != 2 || !fill_two(s, &f, kr, s->rp, abc, 1))
+                    fill_poly(s, s->lo, nl, s->rp, abc, 5);
             } else {
-                fill_poly(s, s->lo, nl, paint(s, face_color(pl, pass, cls,
-                                                            b->style, mr)),
-                          abc, s->xray ? 4 : 0);
+                pt = paint(s, face_color(pl, pass, cls, b->style, mr));
+                if (s->xray)
+                    fill_poly(s, s->lo, nl, pt, abc, 4);
+                else if (shape != 2 || !fill_two(s, &f, kr, pt, abc, 0))
+                    fill_poly(s, s->lo, nl, pt, abc, 0);
             }
         }
 }
@@ -1482,6 +1969,9 @@ static void sw_polys(ed_backend *b, const ed_pbatch *pb)
             fill_poly(s, s->lo, nl, paint(s, rgb_of[pb->color]), abc, 1);
     }
 }
+
+#define LEAST(a, b, c) ((a) < (b) ? (a) < (c) ? (a) : (c) \
+                                 : (b) < (c) ? (b) : (c))
 
 /* 1: at (x, y) a line of depth zi is behind every surface in the 3 x 3
    pixels around */
@@ -1510,6 +2000,18 @@ static int behind(const soft *s, int x, int y, ed_i32 zi)
     return 1;
 }
 
+/* A line's pixels, r more on each side, and part()'s rectangle: 0 none
+   of it is there, 1 some, 2 all. */
+static int in_part(const soft *s, int ix, int iy, int ix1, int iy1, int r)
+{
+    int x0 = (ix < ix1 ? ix : ix1) - r, x1 = (ix < ix1 ? ix1 : ix) + r;
+    int y0 = (iy < iy1 ? iy : iy1) - r, y1 = (iy < iy1 ? iy1 : iy) + r;
+
+    if (x1 < s->cx0 || x0 >= s->cx1 || y1 < s->cy0 || y0 >= s->cy1)
+        return 0;
+    return x0 >= s->cx0 && x1 < s->cx1 && y0 >= s->cy0 && y1 < s->cy1 ? 2 : 1;
+}
+
 /* Pixels (ix, iy) to (ix1, iy1), each shown where it is not behind
    every surface around it.  The depth, in whole numbers: steps ka .. kb
    go from zka to zkb; before them it is zc0, after them zc1.  No
@@ -1524,8 +2026,9 @@ static void zrun(soft *s, int ix, int iy, int ix1, int iy1, int ka, int kb,
     int sx = ix1 > ix ? 1 : -1, sy = iy1 > iy ? 1 : -1;
     int steps = adx > ady ? adx : ady, k, i, j, r0, r1, e = 0;
     int n2, zq = 0, zr = 0, ze = 0, zs = 1, bpp = s->bpp;
-    int tx = -1, ty = -1, zstep;
-    long pdx = (long)sx * bpp, pdy = (long)sy * s->stride, zdy = (long)sy * s->w;
+    int tx = -1, ty = -1, zstep, cut = 0;
+    long pdx = (long)sx * bpp, pdy = (long)sy * s->stride;
+    long zdy = (long)sy * s->w;
     ed_i32 zi = 0, zt;
     const ed_i32 *zp = s->zb + (long)iy * s->w + ix;
     unsigned char *pp = s->cur + (long)iy * s->stride + (long)ix * bpp;
@@ -1547,6 +2050,12 @@ static void zrun(soft *s, int ix, int iy, int ix1, int iy1, int ka, int kb,
         width = 1;
     r0 = -(width - 1) / 2;
     r1 = r0 + width;
+    if (s->part) {
+        cut = in_part(s, ix, iy, ix1, iy1, width > 1 ? r1 : 0);
+        if (cut == 0)
+            return;
+        cut = cut == 1 && width == 1;
+    }
     for (k = 0; k <= steps; k++) {
         if (k < ka) {
             zi = zc0;
@@ -1564,6 +2073,8 @@ static void zrun(soft *s, int ix, int iy, int ix1, int iy1, int ka, int kb,
         }
         zt = zi + ZEDGE;
         if ((dash == ED_DASH_SOLID || dash_on(dash, k)) &&
+            (!cut || (ix >= s->cx0 && ix < s->cx1 && iy >= s->cy0 &&
+                      iy < s->cy1)) &&
             (s->xray || zt >= *zp || !behind(s, ix, iy, zi) ||
              (s->lback && dash_on(ED_DASH_SHORT, k)))) {
             if ((ix >> TSHIFT) != tx || (iy >> TSHIFT) != ty) {
@@ -1613,6 +2124,103 @@ static void zrun(soft *s, int ix, int iy, int ix1, int iy1, int ka, int kb,
                 e -= ady;
             }
         }
+    }
+}
+
+/* The thin solid lines of zrun() that stay off the view's border: the
+   same pixels.  zp and pp are at its first; a step along the longer side
+   (maj pixels) adds za and pa, one to the side zb and pb. */
+static void zthin(soft *s, int ix, int iy, int ix1, int iy1, ed_i32 z0,
+                  ed_i32 z1, const ed_paint *pt)
+{
+    int adx = ix1 > ix ? ix1 - ix : ix - ix1;
+    int ady = iy1 > iy ? iy1 - iy : iy - iy1;
+    int sx = ix1 > ix ? 1 : -1, sy = iy1 > iy ? 1 : -1, flat = adx >= ady;
+    int maj = flat ? adx : ady, mnr = flat ? ady : adx, e = 0, left = maj;
+    int bpp = s->bpp, run, seen = 0, ta, tb, zq = 0, zr = 0, zs = 1, ze = 0;
+    long za, zb, pa, pb;
+    const ed_i32 *zp = s->zb + (long)iy * s->w + ix;
+    unsigned char *pp = s->cur + (long)iy * s->stride + (long)ix * bpp;
+    unsigned char *tp = s->td + (iy >> TSHIFT) * s->tw + (ix >> TSHIFT);
+    ed_i32 zi = z0 + ZEDGE, zd = z1 - z0, c0 = 0, c1 = 0, c2 = 0;
+    int a = flat ? ix : iy, b = flat ? iy : ix;
+    int sa = flat ? sx : sy, sb = flat ? sy : sx;
+    ed_u32 v;
+
+    za = flat ? sx : (long)sy * s->w;
+    zb = flat ? (long)sy * s->w : sx;
+    pa = flat ? (long)sx * bpp : (long)sy * s->stride;
+    pb = flat ? (long)sy * s->stride : (long)sx * bpp;
+    ta = flat ? sx : sy * s->tw;
+    tb = flat ? sy * s->tw : sx;
+    if (maj > 0) {
+        if (zd < 0) {
+            zd = -zd;
+            zs = -1;
+        }
+        zr = (int)(zd % maj);
+        zq = zs * (int)(zd / maj);
+    }
+    e = -maj;                           /* twice the error, less maj */
+    maj *= 2;
+    mnr *= 2;
+    for (;;) {
+        /* as far as this tile goes */
+        run = sa > 0 ? TSIZE - (a & (TSIZE - 1)) : (a & (TSIZE - 1)) + 1;
+        if (run > left + 1)
+            run = left + 1;
+        left -= run;
+        do {
+            if (zi < *zp) {
+                /* the least of the 3 x 3 around: a column of 3 at a time,
+                   two of them known from the last pixel */
+                if (seen) {
+                    c0 = c1;
+                    c1 = c2;
+                } else {
+                    c0 = LEAST(zp[-za - zb], zp[-za], zp[-za + zb]);
+                    c1 = LEAST(zp[-zb], zp[0], zp[zb]);
+                    seen = 1;
+                }
+                c2 = LEAST(zp[za - zb], zp[za], zp[za + zb]);
+                if (zi < c0 && zi < c1 && zi < c2)
+                    goto next;
+            } else {
+                seen = 0;
+            }
+            v = flat ? pt->p[((b & 3) << 2) | (a & 3)]
+                     : pt->p[((a & 3) << 2) | (b & 3)];
+            if (bpp == 1)
+                *pp = (unsigned char)v;
+            else if (bpp == 2)
+                *(ed_u16 *)(void *)pp = (ed_u16)v;
+            else
+                *(ed_u32 *)(void *)pp = v;
+            *tp = 1;
+next:
+            a += sa;
+            zp += za;
+            pp += pa;
+            zi += zq;
+            ze += zr;
+            if (2 * ze >= maj && maj > 0) {
+                zi += zs;
+                ze -= maj / 2;
+            }
+            e += mnr;
+            if (e >= 0 && maj > 0) {
+                e -= maj;
+                if (((b ^ (b + sb)) & ~(TSIZE - 1)) != 0)
+                    tp += tb;
+                b += sb;
+                zp += zb;
+                pp += pb;
+                seen = 0;
+            }
+        } while (--run > 0);
+        if (left < 0)
+            return;
+        tp += ta;
     }
 }
 
@@ -1674,8 +2282,8 @@ static void zline(soft *s, double x0, double y0, double w0, double x1,
        depth stays at the range's end. */
     za = zsteps(s, w0 + t0 * (w1 - w0));
     zb = zsteps(s, w0 + t1 * (w1 - w0));
-    zc0 = zka = zfix(za);
-    zc1 = zkb = zfix(zb);
+    zc0 = zka = zfix(s, za);
+    zc1 = zkb = zfix(s, zb);
     ka = 0;
     kb = steps;
     if (steps > 0 && (za < 1.0 || za > ZMAX + 1.0 || zb < 1.0 ||
@@ -1695,8 +2303,8 @@ static void zline(soft *s, double x0, double y0, double w0, double x1,
             ka = t <= 0.0 ? 0 : t >= steps ? steps + 1 : iceil(t);
             kb = u >= steps ? steps : u < 0.0 ? -1 : (int)u;
             if (ka <= kb) {
-                zka = zfix(za + ka * zd);
-                zkb = zfix(za + kb * zd);
+                zka = zfix(s, za + ka * zd);
+                zkb = zfix(s, za + kb * zd);
             }
         }
     }
@@ -1738,16 +2346,20 @@ static int sw_lines(ed_backend *b, const ed_lbatch *lb)
     const double *pa, *pb;
     const ed_i32 *za, *zb;
     double va[6], vb[6], o[4];
-    int i, fa, fb, ia, ib;
+    int i, fa, fb, ia, ib, thin;
 
     if (lb->ne <= 0)
         return 1;
     if (s->depth) {
-        if (!s->zready)
-            view_all(s, NULL, 0, NULL, 0);  /* no faces: any range */
+        if (!s->zready) {               /* no faces: any range */
+            view_all(s, NULL, 0, NULL, 0, 0);
+            s->zready = 1;
+        }
         pt = paint(s, rgb_of[lb->color]);
         s->lback = s->back && lb->dash == ED_DASH_SOLID &&
                    (lb->color == ED_COL_EDGE || lb->color == ED_COL_SELECT);
+        thin = lb->width <= 1 && lb->dash == ED_DASH_SOLID && !s->xray &&
+               !s->lback;
         for (i = 0; i < lb->ne; i++) {
             /* between two faces on the far side of a solid: hidden */
             if (lb->ef != NULL && s->nfo > 0 && !s->xray && !s->lback) {
@@ -1764,8 +2376,15 @@ static int sw_lines(ed_backend *b, const ed_lbatch *lb)
                 /* both ends in the view: whole numbers only */
                 za = s->vi + 3 * ia;
                 zb = s->vi + 3 * ib;
-                zrun(s, za[0], za[1], zb[0], zb[1], 0, 32767, za[2], zb[2],
-                     za[2], zb[2], pt, lb->dash, lb->width);
+                if (thin && za[0] > 0 && za[1] > 0 && zb[0] > 0 &&
+                    zb[1] > 0 && za[0] < s->w - 1 && za[1] < s->h - 1 &&
+                    zb[0] < s->w - 1 && zb[1] < s->h - 1 &&
+                    (!s->part ||
+                     in_part(s, za[0], za[1], zb[0], zb[1], 0) == 2))
+                    zthin(s, za[0], za[1], zb[0], zb[1], za[2], zb[2], pt);
+                else
+                    zrun(s, za[0], za[1], zb[0], zb[1], 0, 32767, za[2],
+                         zb[2], za[2], zb[2], pt, lb->dash, lb->width);
                 continue;
             }
             pa = vget(s, lb->v, ia, va, &fa);
@@ -1863,6 +2482,7 @@ static void sw_compose(ed_backend *b, const ed_oitem *o, int n)
     }
     memcpy(s->out, s->mod, (size_t)sz);
     s->cur = s->out;
+    whole(s);                           /* the overlays go anywhere */
     for (i = 0; i < n; i++) {
         rgb = rgb_of[o[i].color];
         switch (o[i].kind) {
@@ -1920,6 +2540,9 @@ static void sw_close(ed_backend *b)
     ed_free(s->fo);
     ed_free(s->fpl);
     ed_free(s->se);
+    ed_free(s->so);
+    ed_free(s->sa);
+    ed_free(s->ry);
     ed_free(s);
 }
 
@@ -1929,6 +2552,7 @@ ed_backend *ed_sw_create(int w, int h)
 
     s->b.name = "soft";
     s->b.resize = sw_resize;
+    s->b.part = sw_part;
     s->b.begin = sw_begin;
     s->b.faces = sw_faces;
     s->b.polys = sw_polys;

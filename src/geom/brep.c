@@ -87,6 +87,30 @@ void ed_g_clear(ed_eset *s)
     s->ver = ver + 1;
 }
 
+void ed_g_freeze(ed_eset *dst, const ed_eset *src)
+{
+    ed_gpool *d;
+    const ed_gpool *p;
+    int k;
+
+    ed_g_free(dst);
+    dst->tol = src->tol;
+    dst->ver = src->ver;
+    for (k = 0; k < ED_GKINDS; k++) {
+        d = &dst->p[k];
+        p = &src->p[k];
+        d->n = p->n;
+        d->live = p->live;
+        d->frdirty = 1;
+        if (p->cap == 0)
+            continue;
+        d->cap = p->n;
+        d->a = ed_malloc((size_t)d->cap * p->sz);
+        memcpy(d->a, p->a, (size_t)d->cap * p->sz);
+        d->stamp = (ed_u32 *)ed_calloc((size_t)d->cap, sizeof(ed_u32));
+    }
+}
+
 int ed_g_alive(const ed_eset *s, int kind, ed_h h)
 {
     const ed_gpool *p = &s->p[kind];

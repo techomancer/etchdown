@@ -2,7 +2,11 @@
  * pushtool.c - the Push/Pull tool (UX_SPEC 8).  The face under the
  * cursor is highlighted; click it (or press and drag), move, click.
  * While the mouse moves, the push is done for real and undone again
- * (one open operation), so the model shows the result.  The distance
+ * (one open operation), so the model shows the result.  Most moves need
+ * less: the push goes on (ed_g_slide), its corners moved and nothing
+ * else.  The last one, at the click, is always done in full.  What the
+ * cursor points at is looked up in a copy of the set from before the
+ * push.  The distance
  * snaps to points (endpoint, midpoint, on edge) and to faces parallel
  * to the pushed one ("On Face").  Typed distance: negative goes the
  * other way (before the mouse moves, positive is toward the camera: up
@@ -38,28 +42,106 @@ static ed_h d_f;
 static double d_dist;
 static int d_new;
 
+/* the push being shown (one operation is open) */
+static ed_eset was;             /* the active set as it was before */
+static const ed_eset *was_of;   /* which that is; NULL: no copy */
+static ed_u32 was_ver;          /* its ver since our last change */
+static double now;              /* how far it is pushed */
+static int now_new, now_cut;    /* with Ctrl; it stopped at something */
+static ed_ggrip grip;           /* to move it on */
+static int gripped;             /* grip was tried for this push */
+
 static double sgn(double x)
 {
     return x < 0.0 ? -1.0 : 1.0;
 }
 
-static void unpreview(ed_tctx *c)
+/* Nobody but this tool changed the set since the copy. */
+static int ours(ed_tctx *c)
 {
-    if (c->m->un.open)
-        ed_md_abort(c->m);
+    return was_of == c->m->as && was_ver == c->m->as->ver;
 }
 
-/* Do the push for the current distance, leaving the operation open. */
-static int preview(ed_tctx *c)
+static void unpreview(ed_tctx *c)
+{
+    int k = ours(c);
+
+    if (c->m->un.open)
+        ed_md_abort(c->m);
+    if (k)
+        was_ver = c->m->as->ver;
+    gripped = grip.ok = 0;
+}
+
+/* the set as it is without the push */
+static ed_eset *before(ed_tctx *c)
+{
+    if (!ours(c)) {
+        unpreview(c);
+        ed_g_freeze(&was, c->m->as);
+        was_of = c->m->as;
+        was_ver = was_of->ver;
+        c->ic->valid = 0;
+    }
+    return &was;
+}
+
+static void forget(void)
+{
+    ed_g_free(&was);
+    was_of = NULL;
+    ed_g_gripfree(&grip);
+    gripped = 0;
+}
+
+/* The push that is shown, at the current distance; 0: do it again. */
+static int go_on(ed_tctx *c)
+{
+    ed_model *m = c->m;
+    int k;
+
+    if (!m->un.open || !ours(c) || ctrl != now_new ||
+        (dist < 0.0) != (now < 0.0))
+        return 0;
+    if (now_cut && fabs(dist) >= fabs(now))
+        dist = now;                     /* it can go no further */
+    if (dist == now) {
+        limited = now_cut;
+        return 1;
+    }
+    if (now_cut)
+        return 0;
+    if (!gripped) {
+        gripped = 1;
+        for (k = 0; k < m->nsets - 1 && m->sets[k] != m->as; k++)
+            ;
+        ed_g_grip(&was, m->as, f0, now, now_new, ed_un_curj(&m->un, k),
+                  &grip);
+    }
+    if (!grip.ok || !ed_g_slide(m->as, &grip, dist))
+        return 0;
+    now = dist;
+    was_ver = m->as->ver;
+    limited = 0;
+    ed_md_moved(m, grip.v.a, grip.v.n);
+    return 1;
+}
+
+/* Do the push for the current distance, leaving the operation open.
+   full: from the start, whatever is shown. */
+static int preview(ed_tctx *c, int full)
 {
     ed_h top = 0;
-    int rc;
+    int rc, k;
 
+    if (!full && fabs(dist) >= c->m->as->tol && go_on(c))
+        return ED_G_OK;
     unpreview(c);
     c->hface = f0;
     limited = 0;
     if (fabs(dist) < c->m->as->tol)
         return ED_G_SHORT;
+    k = ours(c);
     ed_md_begin(c->m, "Push/Pull");
     rc = ed_g_pushpull(c->m->as, f0, dist, ctrl, &c->gopt, &top);
     if (ed_g_cut) {
@@ -68,8 +150,15 @@ static int preview(ed_tctx *c)
     }
     if (rc != ED_G_OK) {
         ed_md_abort(c->m);
+        if (k)
+            was_ver = c->m->as->ver;
         return rc;
     }
+    if (k)
+        was_ver = c->m->as->ver;
+    now = dist;
+    now_new = ctrl;
+    now_cut = limited;
     c->hface = top;
     ed_md_changed(c->m, ED_MD_GEOM);
     return rc;
@@ -89,15 +178,19 @@ static double ray_t(ed_v3 o, ed_v3 r, ed_v3 a, ed_v3 d)
 /* The distance from the cursor, on the model before the push. */
 static void track(ed_tctx *c)
 {
-    ed_eset *s = c->m->as;
+    ed_eset *s = before(c);
     ed_inf pt;
     ed_v3 o, r, q;
     double x0, y0, x1, y1, t, best, dd, dn;
     int i, nf;
 
-    unpreview(c);
+    /* the remembered points are the active set's: they hold in its copy */
+    if (c->ic->rset == c->m->as)
+        c->ic->rset = s;
     ed_infer(c->ic, s, c->cam, (double)lx, (double)ly, c->ap, NULL, NULL,
              c->hidden, &pt);
+    if (c->ic->rset == s)
+        c->ic->rset = c->m->as;
     snapped = 0;
     if (pt.type == ED_INF_ENDPOINT || pt.type == ED_INF_MIDPOINT ||
         pt.type == ED_INF_ONEDGE || pt.type == ED_INF_ORIGIN ||
@@ -168,6 +261,7 @@ static void hover(ed_tctx *c)
 static void reset(ed_tctx *c)
 {
     unpreview(c);
+    forget();
     st = 0;
     down = 0;
     c->hint = ED_HINT_PUSH0;
@@ -187,8 +281,9 @@ static void activate(ed_tctx *c)
 /* end the push: keep what the preview did */
 static void finish(ed_tctx *c)
 {
-    int rc = preview(c);
+    int rc = preview(c, 1);
 
+    forget();
     st = 0;
     down = 0;
     c->hint = limited ? ED_HINT_PUSHLIM : ED_HINT_PUSH0;
@@ -231,7 +326,7 @@ static void event(ed_tctx *c, const ed_tev *e)
             hover(c);
         } else {
             track(c);
-            preview(c);
+            preview(c, 0);
         }
         show(c);
         return;
@@ -320,7 +415,7 @@ static void refresh(ed_tctx *c)
         hover(c);
     } else {
         track(c);
-        preview(c);
+        preview(c, 0);
     }
     show(c);
 }

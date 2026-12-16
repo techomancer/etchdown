@@ -27,6 +27,10 @@ enum { ED_SK_EDGE, ED_SK_FACE, ED_SK_INST, ED_SK_GUIDE, ED_SK_COUNT };
 #define ED_MD_SEL  0x2
 #define ED_MD_UNDO 0x4          /* the undo stack (menu labels) */
 #define ED_MD_CTX  0x8          /* the editing context */
+#define ED_MD_MOVE 0x10         /* only where some vertices are, with
+                                   every face still turned the same way
+                                   (ed_md_moved); GEOM comes too when
+                                   more changed */
 
 #define ED_MD_WATCHERS 8
 #define ED_MD_DEPTH    16       /* groups inside groups */
@@ -54,6 +58,7 @@ typedef struct ed_model {
     void    *cbctx[ED_MD_WATCHERS];
     int      ncb;
     int      pending;
+    ed_hvec  mv;            /* ED_MD_MOVE: the vertices */
     char     err[128];          /* why the last operation was refused */
     ed_v3    bed;               /* the printer's bed, mm; 0: not set */
     char     bedname[48];       /* ... and its name (printer.h) */
@@ -201,6 +206,9 @@ void ed_md_dump(ed_model *m, ed_sbuf *b);
 /* observers: called from ed_md_notify with what changed since */
 void ed_md_watch(ed_model *m, ed_md_cb cb, void *ctx);
 void ed_md_changed(ed_model *m, int what);
+/* n vertices of the active set were moved so that every face keeps its
+   direction (ed_g_slide): ED_MD_MOVE, and m->mv lists them */
+void ed_md_moved(ed_model *m, const ed_h *v, int n);
 void ed_md_notify(ed_model *m);
 
 #endif

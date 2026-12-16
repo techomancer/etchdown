@@ -50,6 +50,8 @@
  *   style wire|hidden|shaded|mono   the face style of shots (wire)
  *   style xray 0|1 | style back 0|1   X-ray, Back Edges
  *   bench N            draw N frames, turning: the time per frame
+ *   bpp 1|2|4          bytes a pixel for bench (shot and expect pixel
+ *                      need 4)
  *   scene NAME         a test scene as the model (testscn.c)
  *   save FILE | open FILE      the model (and the view) as .etd
  *   export stl|stla|obj|3mf FILE   binary STL, ASCII STL, OBJ (meters,
@@ -282,6 +284,39 @@ static int misoriented(void)
         }
     }
     return n;
+}
+
+/* 3:3:2 pixels with a 4 x 4 dither, about what an 8-bit display gets */
+static void paint8(void *c, unsigned long rgb, ed_paint *o)
+{
+    static const int d[16] = {
+        0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5
+    };
+    int i, r = (int)(rgb >> 16) & 255, g = (int)(rgb >> 8) & 255;
+    int b = (int)rgb & 255;
+
+    ED_UNUSED(c);
+    for (i = 0; i < 16; i++)
+        o->p[i] = (ed_u32)(((r * 7 + d[i] * 16) / 255 << 5) |
+                           ((g * 7 + d[i] * 16) / 255 << 2) |
+                           ((b * 3 + d[i] * 16) / 255));
+}
+
+/* 5:6:5 */
+static void paint16(void *c, unsigned long rgb, ed_paint *o)
+{
+    int i;
+
+    ED_UNUSED(c);
+    for (i = 0; i < 16; i++)
+        o->p[i] = (ed_u32)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x7E0) |
+                           ((rgb >> 3) & 0x1F));
+}
+
+static void format(int bpp)
+{
+    ed_sw_format(BE, bpp, bpp == 1 ? paint8 : bpp == 2 ? paint16 : NULL,
+                 NULL);
 }
 
 /* n frames, turning 3 degrees each: the time a frame takes */
@@ -557,6 +592,8 @@ static int run(char *line)
             return 0;
         ed_md_changed(&M, ED_MD_GEOM);
         refresh();
+    } else if (IS("bpp") && n == 2) {
+        format(atoi(tok[1]));
     } else if (IS("bench") && n == 2) {
         bench(atoi(tok[1]));
     } else if (IS("where") && n == 2) {

@@ -551,6 +551,7 @@ static void walk(ed_msnap *ms, ed_model *m, ed_eset *s, const ed_m4 *M,
     /* the vertices once for edges and faces; the faces first: the
        edges note the two faces they lie between */
     if (st == ACTIVE) {
+        ms->am = *M;
         active_verts(ms, s, M);
         pmap = faces_of(ms, m, s, M, st, ms->vmap, imat);
         active(ms, m, M, show_hidden, v0, pmap);
@@ -661,9 +662,17 @@ int ed_ms_marks(const ed_msnap *ms, const ed_camera *c, ed_oitem *ov,
     return n;
 }
 
-void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
+static void new_key(ed_msnap *ms)
 {
     static unsigned long serial;
+
+    if (++serial == 0)
+        serial = 1;
+    ms->key = ms->allf.key = serial;
+}
+
+void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
+{
     ed_eset *s = m->as;
     ed_m4 I;
     int i, k, nf;
@@ -756,9 +765,7 @@ void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface)
     ms->allf.vn = ms->anrm;
     ms->allf.xv = NULL;
     ms->allf.nxv = 0;
-    if (++serial == 0)
-        serial = 1;
-    ms->key = ms->allf.key = serial;
+    new_key(ms);
     for (i = 0; i < 3; i++) {
         ms->profb[i].v = ms->mesh.v;
         ms->profb[i].nv = ms->mesh.nv;
@@ -805,6 +812,333 @@ void ed_ms_profile(ed_msnap *ms, const ed_camera *c)
         ms->profb[k].e = ms->po[k];
         ms->profb[k].ne = ms->npo[k] / 2;
     }
+}
+
+/* ---- what changed on the screen -------------------------------------- */
+
+/* A line shows where it is not behind every surface in the 3 x 3 pixels
+   around it: what moves changes a pixel or two around it. */
+#define EDGE 3
+
+typedef struct {
+    const ed_camera *c;
+    double x0, y0, x1, y1;
+    int    any, bad;            /* bad: a point near the eye's plane */
+} area;
+
+static void area_init(area *a, const ed_camera *c)
+{
+    a->c = c;
+    a->x0 = a->y0 = a->x1 = a->y1 = 0.0;
+    a->any = a->bad = 0;
+}
+
+static void area_add(area *a, ed_v3 p)
+{
+    double x, y;
+
+    if (a->bad)
+        return;
+    if (!ed_cam_project(a->c, p, &x, &y)) {
+        a->bad = 1;
+        return;
+    }
+    if (!a->any) {
+        a->any = 1;
+        a->x0 = a->x1 = x;
+        a->y0 = a->y1 = y;
+        return;
+    }
+    if (x < a->x0)
+        a->x0 = x;
+    else if (x > a->x1)
+        a->x1 = x;
+    if (y < a->y0)
+        a->y0 = y;
+    else if (y > a->y1)
+        a->y1 = y;
+}
+
+/* v as a pixel of 0 .. n */
+static int bound(double v, int n)
+{
+    return v < 0.0 ? 0 : v > (double)n ? n : (int)v;
+}
+
+static int area_rect(const area *a, int *r)
+{
+    if (a->bad)
+        return 0;
+    if (!a->any) {
+        r[0] = r[1] = r[2] = r[3] = 0;
+        return 1;
+    }
+    r[0] = bound(a->x0 - EDGE, a->c->w);
+    r[1] = bound(a->y0 - EDGE, a->c->h);
+    r[2] = bound(a->x1 + EDGE + 1.0, a->c->w);
+    r[3] = bound(a->y1 + EDGE + 1.0, a->c->h);
+    return 1;
+}
+
+int ed_ms_slide(ed_msnap *ms, ed_model *m, const ed_h *v, int n,
+                const ed_camera *c, int *r)
+{
+    ed_wmesh *w = &ms->mesh;
+    ed_u8 *mark, *fm;
+    area a;
+    double *pl;
+    int i, j, k, l, p, t, hit, off, pass;
+
+    mark = (ed_u8 *)ed_calloc((size_t)w->nv + 1, 1);
+    fm = (ed_u8 *)ed_calloc((size_t)ms->nanl + 1, 1);
+    for (i = 0; i < n; i++)
+        mark[ms->vmap[v[i]]] = 1;
+    /* the faces and lines that end at them, where they are and where
+       they will be */
+    area_init(&a, c);
+    for (p = 0, k = 0, off = 0; p < ms->nanl; p++, k = l, off = j) {
+        for (l = k, j = off; l < k + ms->anl[p]; l++)
+            j += ms->alen[l];
+        for (i = off, hit = 0; i < j; i++)
+            hit |= mark[ms->aidx[i]];
+        if (!hit)
+            continue;
+        fm[p] = 1;
+        for (i = off; i < j; i++)
+            area_add(&a, w->v[ms->aidx[i]]);
+    }
+    for (pass = 0; pass < 2; pass++) {
+        for (i = 0; i < w->ne; i++)
+            if (mark[w->e[2 * i]] | mark[w->e[2 * i + 1]]) {
+                area_add(&a, w->v[w->e[2 * i]]);
+                area_add(&a, w->v[w->e[2 * i + 1]]);
+            }
+        for (i = 0; i < ms->nhid; i++)
+            if (mark[ms->hid[i]] | mark[ms->hid[i ^ 1]])
+                area_add(&a, w->v[ms->hid[i]]);
+        for (i = 0; i < ms->nsel; i++)
+            if (mark[ms->sel[i]] | mark[ms->sel[i ^ 1]])
+                area_add(&a, w->v[ms->sel[i]]);
+        if (pass == 0)
+            for (i = 0; i < n; i++) {
+                t = ms->vmap[v[i]];
+                w->v[t] = ed_m4_point(&ms->am, ED_GVP(m->as, v[i])->p);
+                area_add(&a, w->v[t]);
+            }
+    }
+    /* the planes and boxes that moved along */
+    for (p = 0, k = 0, off = 0; p < ms->nanl; p++) {
+        if (fm[p]) {
+            pl = ms->apl + 4 * p;
+            t = ms->aidx[off];
+            pl[3] = pl[0] * w->v[t].x + pl[1] * w->v[t].y +
+                    pl[2] * w->v[t].z;
+        }
+        for (l = 0; l < ms->anl[p]; l++)
+            off += ms->alen[k++];
+    }
+    ed_box_clear(&w->box);
+    for (i = 0; i < w->nv; i++)
+        ed_box_add(&w->box, w->v[i]);
+    for (p = 0; p < w->np; p++) {
+        ed_wpart *q = &w->part[p];
+
+        for (i = q->first, hit = 0; i < q->first + q->ne && !hit; i++)
+            hit = mark[w->e[2 * i]] | mark[w->e[2 * i + 1]];
+        if (!hit)
+            continue;
+        ed_box_clear(&q->box);
+        for (i = q->first; i < q->first + q->ne; i++) {
+            ed_box_add(&q->box, w->v[w->e[2 * i]]);
+            ed_box_add(&q->box, w->v[w->e[2 * i + 1]]);
+        }
+    }
+    new_key(ms);
+    ed_free(mark);
+    ed_free(fm);
+    return area_rect(&a, r);
+}
+
+/* Everything a snapshot draws, as numbers that stand for what it is and
+   where: two snapshots are compared by them, in any order. */
+typedef struct {
+    ed_u32 *h;
+    int    *at, *len;           /* its points: indices from here */
+    const int **idx;
+    int     n, cap;
+} items;
+
+static ed_u32 mix(ed_u32 h, ed_u32 w)
+{
+    h ^= w;
+    h += h << 10;
+    return h ^ (h >> 6);
+}
+
+static ed_u32 mix3(ed_u32 h, const double *p)
+{
+    ed_u32 w[6];
+    int i;
+
+    memcpy(w, p, sizeof w);
+    for (i = 0; i < 6; i++)
+        h = mix(h, w[i]);
+    return h;
+}
+
+static void item(items *t, ed_u32 h, const int *idx, int at, int len)
+{
+    if (t->n == t->cap) {
+        t->cap = t->cap ? 2 * t->cap : 1024;
+        t->h = (ed_u32 *)ed_realloc(t->h, (size_t)t->cap * sizeof(ed_u32));
+        t->at = (int *)ed_realloc(t->at, (size_t)t->cap * sizeof(int));
+        t->len = (int *)ed_realloc(t->len, (size_t)t->cap * sizeof(int));
+        t->idx = (const int **)ed_realloc((void *)t->idx, (size_t)t->cap *
+                                          sizeof(int *));
+    }
+    h += h << 3;
+    h ^= h >> 11;
+    t->h[t->n] = h;
+    t->idx[t->n] = idx;
+    t->at[t->n] = at;
+    t->len[t->n++] = len;
+}
+
+static void pairs(items *t, const ed_u32 *vh, const int *e, int n,
+                  ed_u32 kind)
+{
+    int i;
+
+    for (i = 0; i + 1 < n; i += 2)
+        item(t, mix(mix(kind, vh[e[i]]), vh[e[i + 1]]), e, i, 2);
+}
+
+static void polys(items *t, const ed_msnap *ms, const ed_u32 *vh,
+                  const ed_pbatch *pb, ed_u32 kind)
+{
+    int p, l, i, k = 0, off = 0, o0;
+    ed_u32 h;
+
+    for (p = 0; p < pb->np; p++) {
+        o0 = off;
+        h = kind;
+        if (pb->cls != NULL) {
+            h = mix(h, pb->cls[p]);
+            h = mix(h, (ed_u32)pb->mrgb[2 * p]);
+            h = mix(h, (ed_u32)pb->mrgb[2 * p + 1]);
+        }
+        for (l = 0; l < pb->nloop[p]; l++, k++) {
+            h = mix(h, (ed_u32)pb->llen[k]);
+            for (i = 0; i < pb->llen[k]; i++, off++) {
+                h = mix(h, vh[pb->idx[off]]);
+                if (pb->cls != NULL && (pb->cls[p] & ED_FC_SMOOTH))
+                    h = mix3(h, ms->anrm + 3 * off);
+            }
+        }
+        item(t, h, pb->idx, o0, off - o0);
+    }
+}
+
+static void list(items *t, const ed_msnap *ms)
+{
+    ed_u32 *vh = (ed_u32 *)ed_malloc((size_t)(ms->mesh.nv + 1) *
+                                     sizeof(ed_u32));
+    double p[3];
+    int i;
+
+    for (i = 0; i < ms->mesh.nv; i++) {
+        p[0] = ms->mesh.v[i].x;
+        p[1] = ms->mesh.v[i].y;
+        p[2] = ms->mesh.v[i].z;
+        vh[i] = mix3(0x9E3779B9UL, p);
+    }
+    polys(t, ms, vh, &ms->allf, 1);
+    polys(t, ms, vh, &ms->faces, 2);
+    pairs(t, vh, ms->mesh.e, 2 * ms->mesh.ne, 3);
+    pairs(t, vh, ms->sel, ms->nsel, 4);
+    pairs(t, vh, ms->hid, ms->nhid, 5);
+    pairs(t, vh, ms->dim, ms->ndim, 6);
+    for (i = 0; i < ms->npe; i++)
+        item(t, mix(mix(mix(7, vh[ms->pe[2 * i]]), vh[ms->pe[2 * i + 1]]),
+                    ms->pc[i]), ms->pe, 2 * i, 2);
+    ed_free(vh);
+}
+
+static void item_area(area *a, const items *t, int i, const ed_v3 *v)
+{
+    int k;
+
+    for (k = 0; k < t->len[i]; k++)
+        area_add(a, v[t->idx[i][t->at[i] + k]]);
+}
+
+static void items_free(items *t)
+{
+    ed_free(t->h);
+    ed_free(t->at);
+    ed_free(t->len);
+    ed_free((void *)t->idx);
+}
+
+static int same_guides(const ed_msnap *a, const ed_msnap *b)
+{
+    return a->ngv == b->ngv && a->ngl == b->ngl && a->ngs == b->ngs &&
+           (a->ngv == 0 ||
+            (memcmp(a->gv, b->gv, (size_t)a->ngv * sizeof(ed_v3)) == 0 &&
+             (a->ngl == 0 || memcmp(a->gl, b->gl, (size_t)a->ngl *
+                                    sizeof(int)) == 0) &&
+             (a->ngs == 0 || memcmp(a->gs, b->gs, (size_t)a->ngs *
+                                    sizeof(int)) == 0)));
+}
+
+int ed_ms_diff(const ed_msnap *a, const ed_msnap *b, const ed_camera *c,
+               int *r)
+{
+    items ia, ib;
+    area ar;
+    int *tab, size = 64, i, k, lo, ea, eb;
+
+    if (!same_guides(a, b))             /* they go across the view */
+        return 0;
+    memset(&ia, 0, sizeof ia);
+    memset(&ib, 0, sizeof ib);
+    list(&ia, a);
+    list(&ib, b);
+    /* most of it is the same from the front and from the back */
+    for (lo = 0; lo < ia.n && lo < ib.n && ia.h[lo] == ib.h[lo]; lo++)
+        ;
+    for (ea = ia.n, eb = ib.n; ea > lo && eb > lo &&
+         ia.h[ea - 1] == ib.h[eb - 1]; ea--, eb--)
+        ;
+    /* between, the old ones go into a table (open addressing; a slot
+       holds the index + 1, -1 one that was found) */
+    while (size < 2 * (ea - lo))
+        size *= 2;
+    tab = (int *)ed_calloc((size_t)size, sizeof(int));
+    for (i = lo; i < ea; i++) {
+        for (k = (int)(ia.h[i] & (ed_u32)(size - 1)); tab[k] != 0;
+             k = (k + 1) & (size - 1))
+            ;
+        tab[k] = i + 1;
+    }
+    area_init(&ar, c);
+    for (i = lo; i < eb && !ar.bad; i++) {
+        for (k = (int)(ib.h[i] & (ed_u32)(size - 1)); tab[k] != 0;
+             k = (k + 1) & (size - 1))
+            if (tab[k] > 0 && ia.h[tab[k] - 1] == ib.h[i])
+                break;
+        if (tab[k] != 0)
+            tab[k] = -1;
+        else
+            item_area(&ar, &ib, i, b->mesh.v);
+    }
+    for (k = 0; k < size && !ar.bad; k++)
+        if (tab[k] > 0)
+            item_area(&ar, &ia, tab[k] - 1, a->mesh.v);
+    ed_free(tab);
+    items_free(&ia);
+    items_free(&ib);
+    return area_rect(&ar, r);
 }
 
 void ed_ms_attach(ed_msnap *ms, ed_scene *scn, int show_hidden)

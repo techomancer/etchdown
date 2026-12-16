@@ -60,6 +60,7 @@ typedef struct {
     ed_pbatch allf;             /* all faces */
     unsigned long key;          /* this snapshot's, new at each build:
                                    allf's and the mesh edges' key */
+    ed_m4     am;               /* from the active set to the world */
 } ed_msnap;
 
 void ed_ms_init(ed_msnap *ms);
@@ -68,6 +69,16 @@ void ed_ms_free(ed_msnap *ms);
 void ed_ms_build(ed_msnap *ms, ed_model *m, int show_hidden, ed_h hface);
 /* The profiles for camera c: call before each ed_scn_build. */
 void ed_ms_profile(ed_msnap *ms, const ed_camera *c);
+/* Vertices v[0..n-1] of the active set were moved so that every face
+   keeps its direction (ED_MD_MOVE): the same snapshot with them there.
+   Where the picture from c changes goes into r (x0 y0 x1 y1, the last
+   two outside it); returns 0 if that can't be told (near the eye). */
+int  ed_ms_slide(ed_msnap *ms, ed_model *m, const ed_h *v, int n,
+                 const ed_camera *c, int *r);
+/* What differs between the pictures of two snapshots from camera c, into
+   r.  0: it can't be told. */
+int  ed_ms_diff(const ed_msnap *a, const ed_msnap *b, const ed_camera *c,
+                int *r);
 /* Hand the snapshot to a scene: its mesh, and the batches drawn over it
    (outside the editing context dimmed, guides, selected, hidden). */
 void ed_ms_attach(ed_msnap *ms, ed_scene *scn, int show_hidden);

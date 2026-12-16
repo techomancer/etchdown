@@ -76,6 +76,8 @@ typedef struct {
     int    show_bed;                    /* View > Printer Bed at start */
     int    show_figure;                 /* View > Banana for Scale */
     int    wire_moving;                 /* ... Wireframe While Moving */
+    int    speed_test;                  /* time the 3D drivers once */
+    int    slide_moving;                /* ... Slide Picture to Pan, Zoom */
     int    wire_editing;                /* ... Wireframe While Editing */
     String use_pex;                     /* PEX draws faces: auto, true,
                                            false */
@@ -122,11 +124,14 @@ typedef struct ed_app {
     int          face_style;    /* View > Face Style: ED_STYLE_* */
     int          xray, backedges;   /* ... X-ray, Back Edges */
     int          nav_wire;      /* ... Wireframe While Moving */
+    int          nav_slide;     /* ... Slide Picture to Pan, Zoom */
     int          edit_wire;     /* ... Wireframe While Editing */
     ed_v3        bed;           /* the printer bed's size, mm; 0: none */
 
     /* command-line options */
     const char  *visual_req;
+    const char  *prog;          /* argv[0], for the speed test */
+    int          speedtest;     /* -speedtest: test the drivers again */
     const char  *scene;     /* -scene name */
     int          spin;      /* -spin */
     double       fps_secs;  /* -fps N */

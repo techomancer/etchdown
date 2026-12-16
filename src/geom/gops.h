@@ -111,6 +111,29 @@ int  ed_g_clone(ed_eset *dst, ed_eset *src, const ed_h *edges, int ne,
                 const ed_h *faces, int nf, const ed_h *insts, int ni,
                 const ed_m4 *M);
 
+/* ---- a push that goes on (pushpull.c) ------------------------------- */
+
+/* A push's corners, curves and faces at the new place, to move them on
+   without doing the push again.  Make it 0 (memset) first. */
+typedef struct {
+    int     ok;
+    double  d, lo, hi;      /* how far it is now; |d| may be lo .. hi */
+    ed_v3   n;              /* the pushed face's normal before */
+    ed_hvec v, cu, f;       /* vertices, curves, faces */
+    ed_v3  *p, *c;          /* where v and cu's centers are for d 0 */
+    double *fd;             /* ... and the faces' planes */
+} ed_ggrip;
+
+/* After ed_g_pushpull(s, f, dist, newface) went all the way: was is the
+   set as it was before (ed_g_freeze), j what the push changed.  1: g is
+   made, and any distance of the same sign with |d| in lo .. hi has the
+   same shape; 0: it can't be told (do each push in full). */
+int  ed_g_grip(ed_eset *was, ed_eset *s, ed_h f, double dist, int newface,
+               const ed_jrnl *j, ed_ggrip *g);
+/* The push at another distance.  0: not in g's range, nothing done. */
+int  ed_g_slide(ed_eset *s, ed_ggrip *g, double dist);
+void ed_g_gripfree(ed_ggrip *g);
+
 /* ---- face queries (fquery.c) ---------------------------------------- */
 
 typedef struct {        /* a face's loops as plain lists, outer first */

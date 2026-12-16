@@ -25,7 +25,8 @@ VCB_O  = src/vcb/parse.o src/vcb/format.o src/cmd/cmd.o src/cmd/icon.o
 VIEW_O = src/view/camera.o src/view/nav.o src/view/pick.o \
          src/infer/infer.o
 SCN_O  = src/render/wmesh.o src/render/testscn.o src/render/scene.o \
-         src/render/msnap.o src/render/r_soft.o src/render/demoscn.o
+         src/render/msnap.o src/render/r_soft.o src/render/demoscn.o \
+         src/render/tiles.o
 TOOL_O = src/tool/tool.o src/tool/select.o src/tool/line.o \
          src/tool/eraser.o src/tool/rect.o src/tool/circle.o \
          src/tool/arc.o src/tool/pushtool.o src/tool/xsel.o \
@@ -40,7 +41,7 @@ UI_O   = src/ui/main.o src/ui/app.o src/ui/mainwin.o src/ui/cmdtab.o \
          src/ui/viewport.o src/ui/toolbar.o src/ui/files.o \
          src/ui/visual.o src/ui/probe.o src/ui/inspect.o src/ui/comps.o \
          src/ui/outln.o src/ui/tags.o src/ui/printer.o \
-         src/ui/matwin.o
+         src/ui/matwin.o src/ui/speed.o
 
 # CORE_O must never need X: the unit tests link it without X libraries.
 CORE_O = $(PORT_O) $(MATH_O) $(GEOM_O) $(DOC_O) $(IO_O) $(VCB_O) \
@@ -92,11 +93,12 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/infer/infer.h src/tool/tool.h src/render/msnap.h \
        src/render/backend.h \
        src/render/wmesh.h src/render/testscn.h src/render/scene.h \
-       src/render/demoscn.h \
+       src/render/demoscn.h src/render/tiles.h \
        src/render/xcolor.h src/render/r_xwire.h src/render/r_soft.h \
        src/render/r_pex.h src/render/r_ogl.h src/render/glview.h \
        src/render/r_phigs.h \
        src/ui/app.h src/ui/viewport.h src/ui/visual.h src/ui/probe.h \
+       src/ui/speed.h \
        tests/ed_test.h
 
 .SUFFIXES: .c .o

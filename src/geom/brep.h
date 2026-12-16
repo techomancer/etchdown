@@ -216,6 +216,9 @@ typedef struct ed_eset {
 void ed_g_init(ed_eset *s, double tol);     /* tol <= 0: ED_G_TOL */
 void ed_g_free(ed_eset *s);
 void ed_g_clear(ed_eset *s);                /* empty; not journaled */
+/* dst: a copy of src to look at, with the same handles (no journal);
+   what it held is freed */
+void ed_g_freeze(ed_eset *dst, const ed_eset *src);
 int  ed_g_alive(const ed_eset *s, int kind, ed_h h);
 int  ed_g_count(const ed_eset *s, int kind); /* live entities */
 

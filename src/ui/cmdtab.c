@@ -25,7 +25,8 @@ const char *const ed_menu_layout[] = {
     "intersectContext", "<", "reverseFaces", "deleteGuides", NULL,
     "view", ">toolbars", "standard", "largeToolSet", "<",
     ">faceStyle", "xray", "backEdges", "-", "wireframe", "hiddenLine",
-    "shaded", "monochrome", "-", "wireMoving", "wireEditing", "<", "-",
+    "shaded", "monochrome", "-", "wireMoving",
+    "slideMoving", "wireEditing", "<", "-",
     "axes", "ground", "hidden", "printerBed", ">printer", "*printers",
     "<", "scaleFigure", NULL,
     "camera", "previous", ">views", "iso", "top", "front", "right", "back",
@@ -259,6 +260,7 @@ static int vstate(ed_app *a, int vc)
     case ED_VC_BACKEDGES: return a->backedges;
     case ED_VC_NAVWIRE: return a->nav_wire;
     case ED_VC_EDITWIRE: return a->edit_wire;
+    case ED_VC_NAVSLIDE: return a->nav_slide;
     }
     return 0;
 }
@@ -602,6 +604,7 @@ static const ed_cmd table[] = {
     { "xray", TOGG, 0, ED_VC_XRAY, c_flip, NULL, k_flip },
     { "backEdges", TOGG, 'k', ED_VC_BACKEDGES, c_flip, NULL, k_flip },
     { "wireMoving", TOGG, 0, ED_VC_NAVWIRE, c_flip, NULL, k_flip },
+    { "slideMoving", TOGG, 0, ED_VC_NAVSLIDE, c_flip, NULL, k_flip },
     { "wireEditing", TOGG, 0, ED_VC_EDITWIRE, c_flip, NULL, k_flip },
     { "axes", TOGG, 0, ED_VC_AXES, c_flip, NULL, k_flip },
     { "ground", TOGG, 0, ED_VC_GROUND, c_flip, NULL, k_flip },

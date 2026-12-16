@@ -1,8 +1,12 @@
 /* t_tool.c - the tools driven by synthetic events: the Phase 2 exit
    walkthroughs without a display. */
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 #include "ed_test.h"
 #include "port/ed_port.h"
+#include "render/demoscn.h"
+#include "render/testscn.h"
 #include "tool/tool.h"
 
 static ed_model M;
@@ -182,8 +186,101 @@ static void t_select_erase(void)
     done();
 }
 
+/* what Push/Pull shows, with the box's text and the hint */
+static void push_state(ed_sbuf *b)
+{
+    ed_eset s;
+    ed_v3 *p;
+    int i;
+
+    memset(&s, 0, sizeof s);
+    ed_g_freeze(&s, M.as);
+    for (i = 1; i < ED_GN(&s, ED_GV); i++)
+        if (ed_g_alive(&s, ED_GV, (ed_h)i)) {   /* to 1 nm */
+            p = &ED_GVP(&s, i)->p;
+            p->x = floor(p->x * 1e6 + 0.5) / 1e6;
+            p->y = floor(p->y * 1e6 + 0.5) / 1e6;
+            p->z = floor(p->z * 1e6 + 0.5) / 1e6;
+        }
+    ed_g_dump(&s, b);
+    ed_g_free(&s);
+    ed_sb_printf(b, "%s hint %d\n", C.vcb, C.hint);
+}
+
+/* the same numbers on every machine */
+static unsigned long seed;
+
+static int rnd(int n)
+{
+    seed = (seed * 1103515245UL + 12345UL) & 0xFFFFFFFFUL;
+    return (int)((seed >> 8) % (unsigned long)n);
+}
+
+/* The mouse drags a face along a path: at each point the model is what
+   it is when the mouse comes there in one step. */
+static void t_drag(const char *scene, int sd, int clicks)
+{
+    const ed_tool *t = &ed_tool_pushpull;
+    ed_sbuf a[12], b;
+    int x[13], y[13], i, k, f, bad = 0;
+
+    setup();
+    M.checks = 0;
+    if (!ed_ts_build(&M.s, scene))
+        ed_ds_build(&M, scene);
+    seed = (unsigned long)sd;
+    ed_cam_update(&CAM, 800, 600);
+    for (f = 0; f < clicks; f++) {
+        for (i = 0; i < 12; i++)
+            ed_sb_init(&a[i]);
+        x[0] = 150 + rnd(500);
+        y[0] = 150 + rnd(350);
+        for (i = 1; i < 13; i++) {
+            x[i] = x[i - 1] + rnd(41) - 20;
+            y[i] = y[i - 1] + rnd(61) - 30;
+        }
+        t->activate(&C);
+        ev(t, ED_TE_PRESS, x[0], y[0], 1);
+        for (i = 0; i < 12; i++) {
+            ev(t, ED_TE_MOTION, x[i + 1], y[i + 1], 0);
+            push_state(&a[i]);
+        }
+        t->cancel(&C);
+        for (i = 0; i < 12; i++) {
+            ev(t, ED_TE_PRESS, x[0], y[0], 1);
+            ev(t, ED_TE_MOTION, x[i + 1], y[i + 1], 0);
+            ed_sb_init(&b);
+            push_state(&b);
+            k = strcmp(a[i].s, b.s) != 0;
+            bad += k;
+            ed_sb_free(&b);
+            t->cancel(&C);
+        }
+        /* and the click leaves it there */
+        ev(t, ED_TE_PRESS, x[0], y[0], 1);
+        ev(t, ED_TE_RELEASE, x[0], y[0], 1);
+        for (i = 0; i < 12; i++)
+            ev(t, ED_TE_MOTION, x[i + 1], y[i + 1], 0);
+        ev(t, ED_TE_PRESS, x[12], y[12], 1);
+        ed_sb_init(&b);
+        push_state(&b);
+        ED_CHECK(!M.un.open);
+        ed_sb_free(&b);
+        for (i = 0; i < 12; i++)
+            ed_sb_free(&a[i]);
+        if (f % 3 != 0)
+            ed_md_undo(&M);
+    }
+    if (bad > 0)
+        printf("  push in %s: %d wrong\n", scene, bad);
+    ED_CHECK(bad == 0);
+    done();
+}
+
 void t_tool(void)
 {
+    t_drag("cube", 1, 12);
+    t_drag("stairs", 2, 8);
     t_walk4();
     t_typed();
     t_select_erase();

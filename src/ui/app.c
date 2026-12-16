@@ -19,6 +19,7 @@
 #include "render/r_phigs.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
+#include "ui/speed.h"
 
 /*
  * Compiled-in defaults, so EtchDown runs with nothing installed
@@ -177,6 +178,8 @@ static String fallback[] = {
     "*faceStyleMenu.backEdges.acceleratorText: K",
     "*faceStyleMenu.wireMoving.labelString: Wireframe While Moving",
     "*faceStyleMenu.wireMoving.mnemonic: v",
+    "*faceStyleMenu.slideMoving.labelString: Slide Picture to Pan, Zoom",
+    "*faceStyleMenu.slideMoving.mnemonic: l",
     "*faceStyleMenu.wireEditing.labelString: Wireframe While Editing",
     "*faceStyleMenu.wireEditing.mnemonic: E",
     "*viewMenu.axes.labelString: Axes",
@@ -777,10 +780,18 @@ static XtResource resources[] = {
        view moves, the faces when it stops */
     { "wireWhileMoving", "WireWhileMoving", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, wire_moving), XtRImmediate, (XtPointer)True },
+    /* ... to pan or zoom: the last picture moved or stretched, the right
+       one when the view stops */
+    { "slideWhileMoving", "SlideWhileMoving", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, slide_moving), XtRImmediate, (XtPointer)True },
     /* ... and while a tool changes the model (Push/Pull, Move, Rotate,
        Scale, Offset, Paste), the faces when the change ends */
     { "wireWhileEditing", "WireWhileEditing", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, wire_editing), XtRImmediate, (XtPointer)True },
+    /* the first start on a display times OpenGL, PHIGS and PEX (those in
+       this binary and set to auto) against the CPU */
+    { "speedTest", "SpeedTest", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, speed_test), XtRImmediate, (XtPointer)True },
     { "autosaveMinutes", "AutosaveMinutes", XtRInt, sizeof(int),
       XtOffsetOf(ed_res, autosave_min), XtRString, "5" },
     ED_RS("fileRecover", fs[ED_FS_RECOVER],
@@ -871,6 +882,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     ed_md_init(&a->place);
     a->model.checks = a->checks ? 2 : 1;
     a->nav_wire = a->res.wire_moving != 0;
+    a->nav_slide = a->res.slide_moving != 0;
     a->edit_wire = a->res.wire_editing != 0;
     a->face_style = ED_STYLE_SHADED;
     if (a->res.face_style != NULL) {
@@ -906,6 +918,8 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     if (a->mono)
         a->ogl = a->pex = a->phigs = ED_HW_OFF;
     req = a->visual_req;
+    if (req == NULL && (a->res.speed_test || a->speedtest))
+        ed_speed_pick(a, a->speedtest);
     if (req == NULL && a->ogl != ED_HW_OFF &&
         (id = ed_og_visual(a->dpy, a->scr, a->ogl == ED_HW_AUTO)) != 0)
         for_hw = "OpenGL";

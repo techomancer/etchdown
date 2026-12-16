@@ -1,21 +1,27 @@
-# The rasterizer's speed (not a test: run by hand, eddrive tests/bench.etd).
-# A small model that fills the view, then the 5,000-edge stress scene:
-# milliseconds a frame, and where they go.
-size 800 560
-tool rect
-click @0,0,0
-type 60,30
-tool push
-click @30,15,0
-type 10
-tool select
+# The rasterizer's speed (not a test: run by hand, eddrive
+# tests/bench.eds), with 8-bit pixels: a small model that fills the
+# view, the 5,000-edge stress scene, round shapes.  Milliseconds a
+# frame, and where they go.
+size 834 598
+bpp 1
+style shaded
+scene cube
 view iso
 extents
-style shaded
-bench 20
+bench 12
+scene house
+view iso
+extents
+bench 12
+scene vase
+view iso
+extents
+bench 12
+scene chess
+view iso
+extents
+bench 6
 scene stress
 view iso
 extents
-bench 10
-style wire
-bench 10
+bench 12

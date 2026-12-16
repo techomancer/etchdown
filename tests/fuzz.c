@@ -1,7 +1,8 @@
 /*
  * fuzz.c - the kernel fuzzer (PLAN Phase 2, ARCHITECTURE 13).
  *
- *   edfuzz [-s seed] [-n ops] [-e ops-per-episode] [-S [-C] [-F]] [-v]
+ *   edfuzz [-s seed] [-n ops] [-e ops-per-episode] [-S [-C] [-F]] [-G]
+ *          [-v]
  *
  * Random operations the way a user would make them: lines between
  * points they would snap to (existing vertices, edge midpoints, grid
@@ -29,6 +30,11 @@
  * leave no solid all the same (a hole, an inner face); the episode ends
  * there.  -F: Fix All then, and go on if that made a solid again.  -C:
  * pushes with a new start face too (inner faces on purpose).
+ *
+ * -G: before each push, the same push on copies of the set, moved on
+ * (ed_g_grip, ed_g_slide: what the tool does while the mouse drags) to a
+ * few other distances: each must dump the same as a push made that far
+ * in one go.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,6 +57,103 @@ static ed_u32 rnd(ed_u32 n)
 static int verbose;
 static long trace;              /* EDFUZZ_TRACE=op: dump around that op */
 static int tracing;
+
+static int grips;               /* -G */
+static long st_grip, st_slide, st_gbad;
+
+/* the dump of s with its points on a grid of 1 nm: the last bits of a
+   sum do not change their order */
+static void grid_dump(ed_eset *s, ed_sbuf *b)
+{
+    ed_v3 *p;
+    int i;
+
+    for (i = 1; i < ED_GN(s, ED_GV); i++)
+        if (ed_g_alive(s, ED_GV, (ed_h)i)) {
+            p = &ED_GVP(s, i)->p;
+            p->x = floor(p->x * 1e6 + 0.5) / 1e6;
+            p->y = floor(p->y * 1e6 + 0.5) / 1e6;
+            p->z = floor(p->z * 1e6 + 0.5) / 1e6;
+        }
+    ed_g_dump(s, b);
+}
+
+/* Does moving a push on give what a new push gives? */
+static void grip_check(ed_eset *s, ed_h f, double w, int newface)
+{
+    static ed_eset was, a, b, g0;
+    static ed_ggrip g;
+    static int init;
+    static const ed_gopt *o = NULL;
+    ed_jrnl j;
+    ed_sbuf da, db;
+    char msg[256];
+    double d, hi;
+    int k, rc, bad;
+
+    if (!init) {
+        ed_g_init(&was, 0.0);
+        ed_g_init(&a, 0.0);
+        ed_g_init(&b, 0.0);
+        ed_g_init(&g0, 0.0);
+        init = 1;
+    }
+    memset(&j, 0, sizeof j);
+    ed_g_freeze(&was, s);
+    ed_g_freeze(&a, s);
+    ed_g_jopen(&a, &j);
+    rc = ed_g_pushpull(&a, f, w, newface, o, NULL);
+    if (rc == ED_G_OK && !ed_g_cut &&
+        ed_g_grip(&was, &a, f, w, newface, &j, &g)) {
+        st_grip++;
+        hi = g.hi > 30.0 ? 30.0 : g.hi;
+        for (k = 0; k < 4 && hi > g.lo; k++) {
+            d = k == 0 ? g.lo : k == 1 ? hi :
+                g.lo + (hi - g.lo) * rnd(1000) / 1000.0;
+            d = w < 0.0 ? -d : d;
+            st_slide++;
+            ed_sb_init(&da);
+            ed_sb_init(&db);
+            bad = !ed_g_slide(&a, &g, d);
+            if (!bad) {
+                ed_g_freeze(&g0, &a);
+                grid_dump(&g0, &da);
+            }
+            ed_g_freeze(&b, &was);
+            rc = ed_g_pushpull(&b, f, d, newface, o, NULL);
+            grid_dump(&b, &db);
+            if (bad || rc != ED_G_OK || ed_g_cut ||
+                strcmp(da.s, db.s) != 0 ||
+                (ed_g_validate(&a, msg, (int)sizeof msg) &&
+                 !ed_g_validate(&b, msg, (int)sizeof msg))) {
+                if (st_gbad++ < 10) {
+                    printf("grip: F%u%s from %g to %g (%g .. %g): %s\n",
+                           (unsigned)f, newface ? " Ctrl" : "", w, d, g.lo,
+                           g.hi, bad ? "no slide" : rc != ED_G_OK ?
+                           "the push fails" : ed_g_cut ? "the push is cut" :
+                           strcmp(da.s, db.s) != 0 ? "other geometry" : msg);
+                    if (getenv("EDFUZZ_GRIP") != NULL &&
+                        atol(getenv("EDFUZZ_GRIP")) == st_gbad) {
+                        FILE *x = fopen("grip.txt", "w");
+                        ed_sbuf dw;
+
+                        ed_sb_init(&dw);
+                        ed_g_dump(&was, &dw);
+                        fprintf(x, "WAS\n%s\nSLID\n%s\nPUSHED\n%s\n", dw.s,
+                                da.s, db.s);
+                        ed_sb_free(&dw);
+                        fclose(x);
+                    }
+                }
+            }
+            ed_sb_free(&da);
+            ed_sb_free(&db);
+        }
+    }
+    ed_g_gripfree(&g);
+    ed_g_jclose(&a);
+    ed_g_jfree(&j);
+}
 
 static int pick_live(ed_eset *s, int kind, ed_h *out)
 {
@@ -209,6 +312,8 @@ static int solid_op(ed_model *m, int *k)
             if (tracing)
                 printf("push F%u by %g%s\n", (unsigned)f, w,
                        i ? " with Ctrl" : "");
+            if (grips)
+                grip_check(s, f, w, i);
             rc = ed_md_pushpull(m, f, w, i, NULL, NULL);
             if (tracing && ed_g_cut)
                 printf("  cut to %g\n", ed_g_cutdist);
@@ -667,9 +772,11 @@ int main(int argc, char **argv)
             solid_ctrl = 1;
         else if (strcmp(argv[k], "-F") == 0)
             solid_fix = 1;
+        else if (strcmp(argv[k], "-G") == 0)
+            grips = 1;
         else {
             fprintf(stderr, "usage: edfuzz [-s seed] [-n ops] [-e ops] "
-                    "[-S [-C] [-F]] [-v]\n");
+                    "[-S [-C] [-F]] [-G] [-v]\n");
             return 2;
         }
     }
@@ -744,8 +851,12 @@ int main(int argc, char **argv)
                 if (pick_live(&m.s, ED_GF, &h)) {
                     int mo = misoriented(&m.s);
 
-                    rc = ed_md_pushpull(&m, h, 0.5 * ((int)rnd(17) - 8),
-                                        rnd(10) == 0, NULL, NULL);
+                    double w = 0.5 * ((int)rnd(17) - 8);
+                    int ctrl = rnd(10) == 0;
+
+                    if (grips)
+                        grip_check(m.as, h, w, ctrl);
+                    rc = ed_md_pushpull(&m, h, w, ctrl, NULL, NULL);
                     if (rc == ED_G_FAIL)
                         st.refused++;
                     else if (misoriented(&m.s) > mo) {
@@ -933,5 +1044,13 @@ int main(int argc, char **argv)
     ed_sb_free(&d1);
     ed_sb_free(&d);
     ed_md_free(&m);
+    if (grips) {
+        printf("edfuzz: %ld pushes moved on, to %ld distances, %ld wrong\n",
+               st_grip, st_slide, st_gbad);
+        if (st_gbad * 1000 > st_slide)  /* (a few in a heap of crossing
+                                           faces: the tool's last push is
+                                           always a full one) */
+            return 1;
+    }
     return 0;
 }

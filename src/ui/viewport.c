@@ -49,6 +49,8 @@
 #define ANIM_MS    400.0        /* menu camera moves (UX_SPEC 3.2) */
 #define ANIM_SLOW  100.0        /* frames slower than this: jump instead */
 #define LOD_BUDGET 80.0         /* ms per navigation frame */
+#define LOD_RETRY  15.0         /* a level that was too slow is tried again:
+                                   1/15 of the time goes into that */
 #define APERTURE   5.0          /* pick radius, pixels */
 #define HIST_MAX   16
 #define HIST_GAP   1000.0       /* wheel clicks closer than this: one step */
@@ -68,6 +70,17 @@ struct ed_viewport {
 
     ed_msnap      ms;           /* the model, drawable */
     int           dirty;        /* ms must be rebuilt */
+    int           late;         /* ms is right, the picture is not */
+    ed_msnap      was;          /* ... the one before, to compare */
+
+    /* The frame on the screen, if it is a whole one with faces (seen):
+       when only the model changed since, only chg is drawn again. */
+    int           seen;
+    ed_camera     scam;
+    ed_style      sstyle;
+    int           sface, sxray, sback;
+    int           chg[4];       /* x0 y0 x1 y1, the last two outside */
+    int           slid;         /* ... but now it is shown moved */
     ed_scene      scn;
     ed_style      style;
     int           scene;        /* index in ed_ts_names, -1 none */
@@ -99,7 +112,15 @@ struct ed_viewport {
     ed_h          hface;        /* the tool's face highlight drawn */
 
     int           lod_on;
-    double        ms_t[ED_LOD_MAX + 1];  /* last frame time per level */
+    double        ms_t[ED_LOD_MAX + 1];  /* frame time per level: the
+                                            better of its last two */
+    double        ms_l[ED_LOD_MAX + 1];  /* ... the last one */
+    int           skip[ED_LOD_MAX + 1];  /* frames it was too slow for */
+    double        ms_e, ms_el;  /* the same of this edit's frames */
+    int           nedit;
+    double        budget;       /* LOD_BUDGET */
+    int           trace;        /* tell of each frame (a test) */
+    int           nopart;       /* be can't draw a part of a frame */
     int           lod_now;
     int           need_full;
     int           ewire;        /* the last frame: Wireframe, an edit */
@@ -249,24 +270,105 @@ static int overlays(ed_viewport *vp)
     return n;
 }
 
+/* r changed too (NULL: who knows what). */
+static void changed(ed_viewport *vp, const int *r)
+{
+    int *c = vp->chg;
+
+    if (r == NULL) {
+        vp->seen = 0;
+        return;
+    }
+    if (r[0] >= r[2] || r[1] >= r[3])
+        return;
+    if (c[0] >= c[2] || c[1] >= c[3]) {
+        memcpy(c, r, sizeof vp->chg);
+        return;
+    }
+    c[0] = ED_MIN(c[0], r[0]);
+    c[1] = ED_MIN(c[1], r[1]);
+    c[2] = ED_MAX(c[2], r[2]);
+    c[3] = ED_MAX(c[3], r[3]);
+}
+
 static void snapshot(ed_viewport *vp)
 {
+    ed_msnap t;
+    int r[4];
+
+    if (vp->seen) {
+        t = vp->was;
+        vp->was = vp->ms;
+        vp->ms = t;
+    }
     vp->hface = vp->tc.hface;
     ed_ms_build(&vp->ms, &vp->app->model, vp->app->show_hidden, vp->hface);
     ed_ms_attach(&vp->ms, &vp->scn, vp->app->show_hidden);
+    if (vp->seen)
+        changed(vp, ed_ms_diff(&vp->was, &vp->ms, &vp->scam, r) ? r : NULL);
     vp->dirty = 0;
 }
 
+/* Vertices of the active set moved, nothing else (ED_MD_MOVE). */
+static void slide(ed_viewport *vp)
+{
+    ed_model *m = &vp->app->model;
+    int r[4], ok;
+
+    ok = ed_ms_slide(&vp->ms, m, m->mv.a, m->mv.n, vp->seen ? &vp->scam :
+                     &vp->cam, r);
+    ed_ms_attach(&vp->ms, &vp->scn, vp->app->show_hidden);
+    changed(vp, ok ? r : NULL);
+    vp->late = 1;
+}
+
+/* Can the next frame, in Shaded and the like, be drawn only where the
+   model changed?  After ed_scn_build. */
+static int only_part(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+    int k;
+
+    if (!vp->seen || vp->be->part == NULL || a->face_style != vp->sface ||
+        a->xray != vp->sxray || a->backedges != vp->sback ||
+        memcmp(&vp->style, &vp->sstyle, sizeof vp->style) != 0 ||
+        !ed_cam_same(&vp->cam, &vp->scam))
+        return 0;
+    ed_scn_depth(&vp->scn, &vp->ms.allf);
+    k = vp->be->part(vp->be, &vp->cam, &vp->ms.allf, vp->chg);
+    if (k < 0)
+        vp->nopart = 1;
+    return k > 0;
+}
+
+/* A frame's time: one slow frame (the machine did something else) does
+   not count. */
+static void took(double *best, double *last, double dt)
+{
+    *best = *last > 0.0 ? ED_MIN(*last, dt) : dt;
+    *last = dt;
+}
+
+static void forget_times(ed_viewport *vp)
+{
+    int i;
+
+    for (i = 0; i <= ED_LOD_MAX; i++)
+        vp->ms_t[i] = vp->ms_l[i] = 0.0;
+}
+
 /* A tool changes the model as the mouse moves (an operation is open:
-   Push/Pull, Move, Rotate ...) and a full frame is too slow for that:
+   Push/Pull, Move, Rotate ...) and the frames are too slow for that:
    Wireframe until the change ends (View > Face Style > Wireframe While
-   Editing). */
+   Editing).  Frames that draw only what changed may be fast enough
+   where whole ones are not: the first ones tell. */
 static int edit_wire(ed_viewport *vp)
 {
     ed_app *a = vp->app;
 
     return a->edit_wire && a->model.un.open &&
-           a->face_style != ED_STYLE_WIRE && vp->ms_t[0] > LOD_BUDGET;
+           a->face_style != ED_STYLE_WIRE &&
+           (vp->nopart ? vp->ms_t[0] : vp->ms_e) > vp->budget;
 }
 
 /* Draw one frame.  Returns 0 if it was interrupted. */
@@ -274,13 +376,19 @@ static int render(ed_viewport *vp, int lod, int interruptible)
 {
     ed_backend *be = vp->be;
     ed_bg bg;
-    double t0 = ed_time_ms(), dt;
-    int i, style = vp->app->face_style, slod = lod, ew = 0;
+    double t0 = ed_time_ms(), t1, dt;
+    int i, style = vp->app->face_style, slod = lod, ew = 0, part = 0;
 
+    if (!vp->app->model.un.open) {
+        vp->ms_e = vp->ms_el = 0.0;
+        vp->nedit = 0;
+    }
     if (vp->dirty)
         snapshot(vp);
+    vp->late = 0;
     ed_cam_update(&vp->cam, vp->w, vp->h);
     ed_ms_profile(&vp->ms, &vp->cam);
+    t1 = ed_time_ms();
     /* navigation LOD: boxes for complex parts in Wireframe; with faces
        drawn, Wireframe (View > Face Style > Wireframe While Moving), else
        half resolution (the edges stay whole) */
@@ -298,6 +406,10 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     be->xray = vp->app->xray;
     be->backedges = vp->app->backedges;
     be->lod = slod;
+    be->standin = style != vp->app->face_style;
+    if (style != ED_STYLE_WIRE && lod == 0)
+        part = only_part(vp);
+    vp->seen = vp->slid = 0;
     be->begin(be, &vp->cam, &bg);
     ed_scn_faces(&vp->scn, be, &vp->ms.allf);
     be->polys(be, &vp->ms.faces);
@@ -310,9 +422,32 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     be->present(be);
     dt = ed_time_ms() - t0;
     vp->last_ms = dt;
-    if (!ew)
-        vp->ms_t[lod] = vp->ms_t[lod] > 0.0 ? 0.5 * (vp->ms_t[lod] + dt)
-                                            : dt;
+    if (!ew && !part)
+        took(&vp->ms_t[lod], &vp->ms_l[lod], dt);
+    if (vp->trace)
+        fprintf(stderr, "frame: level %d%s%s, %.1f ms (model %.1f), "
+                "%d %d %d %d\n", lod, ew ? ", edit wire" : "",
+                part ? ", part" : "", dt, t1 - t0, vp->chg[0], vp->chg[1],
+                vp->chg[2], vp->chg[3]);
+    vp->skip[lod] = 0;
+    if (style != ED_STYLE_WIRE && lod == 0) {
+        vp->seen = 1;
+        vp->scam = vp->cam;
+        vp->sstyle = vp->style;
+        vp->sface = vp->app->face_style;
+        vp->sxray = vp->app->xray;
+        vp->sback = vp->app->backedges;
+        memset(vp->chg, 0, sizeof vp->chg);
+        if (vp->app->model.un.open) {
+            /* the first frames of an edit: one whole one may have to
+               be among them, and two tell more than one */
+            vp->nedit++;
+            if (part || vp->nedit > 1)
+                took(&vp->ms_e, &vp->ms_el, dt);
+            if (vp->nedit < 3 && vp->ms_e < 4.0 * vp->budget)
+                vp->ms_e = 0.0;
+        }
+    }
     vp->lod_now = lod;
     vp->ewire = ew;
     vp->need_full = lod > 0 || ew;
@@ -324,9 +459,14 @@ static int render(ed_viewport *vp, int lod, int interruptible);
 /* Overlays moved: no model redraw, if the backend can do without. */
 static void overlay_only(ed_viewport *vp)
 {
+    if (vp->slid) {             /* not on a picture that is not right */
+        render(vp, 0, 0);
+        return;
+    }
     vp->be->compose(vp->be, vp->ov, overlays(vp));
     if (vp->be->redo) {
         vp->be->redo = 0;
+        vp->seen = 0;
         render(vp, vp->lod_now, 0);
         return;
     }
@@ -340,9 +480,72 @@ static int nav_lod(ed_viewport *vp)
     if (!vp->lod_on)
         return 0;
     for (l = 0; l < ED_LOD_MAX; l++)
-        if (vp->ms_t[l] <= LOD_BUDGET)
+        if (vp->ms_t[l] <= vp->budget)
             return l;
     return ED_LOD_MAX;
+}
+
+/* ... for the next frame: now and then a level that was too slow again
+   (the view or the machine changed).  Not the whole picture: that is
+   measured each time the view stops. */
+static int next_lod(ed_viewport *vp)
+{
+    int l, n = nav_lod(vp);
+
+    for (l = 1; l < n; l++)
+        if (++vp->skip[l] > LOD_RETRY * vp->ms_t[l] / vp->budget)
+            return l;
+    return n;
+}
+
+/* A pan or zoom that is too slow to draw: the last picture moved or
+   stretched to about where it belongs (View > Face Style > Slide Picture
+   to Pan, Zoom).  Right is what lies as deep as the target.  0: draw a
+   frame: that picture is another one, or little of it would show. */
+static int slide_view(ed_viewport *vp)
+{
+    ed_app *a = vp->app;
+    const ed_camera *o = &vp->scam;
+    ed_camera *c = &vp->cam;
+    ed_v3 p;
+    double t0 = ed_time_ms(), x0, y0, x1, y1, u0, v0, u1, v1, s, ox, oy;
+
+    if (!a->nav_slide || !vp->lod_on || !vp->seen || vp->dirty ||
+        vp->be->again == NULL || vp->ms_t[0] <= vp->budget ||
+        vp->chg[0] < vp->chg[2] || a->face_style != vp->sface ||
+        a->xray != vp->sxray || a->backedges != vp->sback ||
+        memcmp(&vp->style, &vp->sstyle, sizeof vp->style) != 0)
+        return 0;
+    ed_cam_update(c, vp->w, vp->h);
+    if (c->yaw != o->yaw || c->pitch != o->pitch || c->fov != o->fov ||
+        c->ortho != o->ortho || c->w != o->w || c->h != o->h)
+        return 0;
+    p = ed_v3_add(c->target, ed_v3_scale(c->right, 100.0 / c->scale));
+    if (!ed_cam_project(o, c->target, &x0, &y0) ||
+        !ed_cam_project(o, p, &x1, &y1) ||
+        !ed_cam_project(c, c->target, &u0, &v0) ||
+        !ed_cam_project(c, p, &u1, &v1) || x1 - x0 < 1.0)
+        return 0;
+    s = (u1 - u0) / (x1 - x0);
+    if (fabs(s - 1.0) < 1e-6)
+        s = 1.0;
+    ox = u0 - s * x0;
+    oy = v0 - s * y0;
+    /* what of the view it covers */
+    u0 = ED_MIN(ox + s * c->w, (double)c->w) - ED_MAX(ox, 0.0);
+    v0 = ED_MIN(oy + s * c->h, (double)c->h) - ED_MAX(oy, 0.0);
+    if (s > 3.0 || u0 <= 0.0 || v0 <= 0.0 ||
+        u0 * v0 < 0.4 * c->w * c->h || !vp->be->again(vp->be, s, ox, oy))
+        return 0;
+    vp->last_ms = ed_time_ms() - t0;
+    if (vp->trace)
+        fprintf(stderr, "frame: slid, %.1f ms, x %.2f %+.1f %+.1f\n",
+                vp->last_ms, s, ox, oy);
+    vp->slid = 1;
+    vp->lod_now = 0;
+    vp->ewire = 0;
+    vp->need_full = 1;
+    return 1;
 }
 
 static Boolean idle_full(XtPointer client)
@@ -368,7 +571,8 @@ static void request_full(ed_viewport *vp)
 /* The camera moved: a quick frame now, full quality when idle. */
 static void moved(ed_viewport *vp)
 {
-    render(vp, nav_lod(vp), 0);
+    if (!slide_view(vp))
+        render(vp, next_lod(vp), 0);
     count_frame(vp);
     request_full(vp);
 }
@@ -403,7 +607,7 @@ static void sync(ed_viewport *vp)
     if (vp->tc.hface != vp->hface)
         vp->dirty = 1;
     /* an edit drawn in Wireframe ended: the faces again */
-    if (vp->dirty || (vp->ewire && !edit_wire(vp)))
+    if (vp->dirty || vp->late || (vp->ewire && !edit_wire(vp)))
         render(vp, 0, 0);
     else
         overlay_only(vp);
@@ -418,6 +622,8 @@ static void model_cb(void *ctx, int what)
 
     if (what & (ED_MD_GEOM | ED_MD_SEL | ED_MD_CTX))
         vp->dirty = 1;
+    else if ((what & ED_MD_MOVE) && !vp->dirty)
+        slide(vp);
     if (what & (ED_MD_UNDO | ED_MD_SEL))
         ed_menus_refresh(vp->app);
 }
@@ -604,7 +810,7 @@ static void tick(XtPointer client, XtIntervalId *id)
         }
         if (!vp->anim)
             tool_refresh(vp);
-        render(vp, nav_lod(vp), 0);
+        render(vp, next_lod(vp), 0);
         if (vp->ms_t[vp->lod_now] > ANIM_SLOW)
             vp->anim_t0 = now - ANIM_MS;        /* too slow: jump */
         if (!vp->anim)
@@ -765,14 +971,11 @@ static void zoom_step(ed_viewport *vp, int x, int y, double f)
 
 static void reset_camera(ed_viewport *vp)
 {
-    int i;
-
     ed_cam_init(&vp->cam);
     vp->cam.dist = EMPTY_DIST;
     fit(vp, &vp->cam);
     vp->nhist = 0;
-    for (i = 0; i <= ED_LOD_MAX; i++)
-        vp->ms_t[i] = 0.0;      /* new model: timings unknown */
+    forget_times(vp);           /* new model: timings unknown */
 }
 
 static void load_scene(ed_viewport *vp, int idx)
@@ -827,6 +1030,7 @@ void ed_vp_bedsize(ed_viewport *vp)
 
     ed_scn_set_bed(&vp->scn, a->bed.x, a->bed.y, a->bed.z);
     vp->dirty = 1;
+    vp->seen = 0;
     moved(vp);
 }
 
@@ -875,7 +1079,6 @@ static void zwin_cancel(ed_viewport *vp)
 void ed_vp_command(ed_viewport *vp, int cmd, int arg)
 {
     ed_camera c = vp->anim ? vp->anim_b : vp->cam;
-    int i;
 
     if (vp->nav != NAV_NONE)
         return;                 /* not in the middle of a drag */
@@ -943,8 +1146,7 @@ void ed_vp_command(ed_viewport *vp, int cmd, int arg)
     case ED_VC_STYLE:
         if (arg >= 0 && arg < ED_NSTYLE)
             vp->app->face_style = arg;
-        for (i = 0; i <= ED_LOD_MAX; i++)
-            vp->ms_t[i] = 0.0;      /* frame times change: measure again */
+        forget_times(vp);       /* frame times change: measure again */
         render(vp, 0, 0);
         break;
     case ED_VC_SCENE:
@@ -967,11 +1169,13 @@ void ed_vp_command(ed_viewport *vp, int cmd, int arg)
         break;
     case ED_VC_NAVWIRE:
         vp->app->nav_wire = arg;
-        for (i = 0; i <= ED_LOD_MAX; i++)
-            vp->ms_t[i] = 0.0;      /* the levels draw otherwise now */
+        forget_times(vp);       /* the levels draw otherwise now */
         break;
     case ED_VC_EDITWIRE:
         vp->app->edit_wire = arg;
+        break;
+    case ED_VC_NAVSLIDE:
+        vp->app->nav_slide = arg;
         break;
     }
 }
@@ -1194,7 +1398,12 @@ ed_viewport *ed_vp_create(ed_app *a)
     vp->style.bed = a->res.show_bed && a->bed.x > 0.0;
     vp->style.figure = a->res.show_figure;
     vp->lod_on = 1;
+    vp->budget = LOD_BUDGET;
+    if (getenv("ETCHDOWN_BUDGET") != NULL)      /* (a test) */
+        vp->budget = atof(getenv("ETCHDOWN_BUDGET"));
+    vp->trace = getenv("ETCHDOWN_TRACE") != NULL;
     ed_ms_init(&vp->ms);
+    ed_ms_init(&vp->was);
     ed_scn_init(&vp->scn);
     ed_scn_set_bed(&vp->scn, a->bed.x, a->bed.y, a->bed.z);
     ed_inf_init(&vp->ic);
@@ -1238,6 +1447,7 @@ void ed_vp_destroy(ed_viewport *vp)
     ed_xc_free(&vp->pal);
     ed_scn_free(&vp->scn);
     ed_ms_free(&vp->ms);
+    ed_ms_free(&vp->was);
     ed_inf_free(&vp->ic);
     for (i = 0; i < NCUR; i++)
         XFreeCursor(vp->app->dpy, vp->cur[i]);
@@ -1446,7 +1656,8 @@ static void motion(ed_viewport *vp, XEvent *ev)
     }
     vp->lx = x;
     vp->ly = y;
-    render(vp, nav_lod(vp), 0);
+    if (vp->nav == NAV_ORBIT || !slide_view(vp))
+        render(vp, next_lod(vp), 0);
     count_frame(vp);
 }
 
@@ -1502,6 +1713,7 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
                        ev->xexpose.width, ev->xexpose.height);
         if (vp->be->stale) {
             vp->be->stale = 0;      /* a frame again, when idle */
+            vp->seen = 0;
             vp->need_full = 1;
             request_full(vp);
         }

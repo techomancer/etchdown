@@ -29,8 +29,10 @@ typedef struct {
 typedef struct {
     const ed_wmesh *mesh;
 
-    /* LOD data, built once per mesh: small parts' own edges (indices
-       into mesh->v) and complex parts' boxes (own vertices) */
+    /* LOD data, built once per mesh, when a frame first needs it: small
+       parts' own edges (indices into mesh->v) and complex parts' boxes
+       (own vertices) */
+    int    lodok;
     int   *se[ED_LOD_MAX + 1];
     int    nse[ED_LOD_MAX + 1];
     ed_v3 *bv;
@@ -69,7 +71,8 @@ typedef struct {
 
 void ed_scn_init(ed_scene *s);
 void ed_scn_free(ed_scene *s);
-void ed_scn_set_mesh(ed_scene *s, const ed_wmesh *m);   /* m may be NULL */
+/* also after m changed; m may be NULL */
+void ed_scn_set_mesh(ed_scene *s, const ed_wmesh *m);
 /* The printer bed (UX_SPEC 4.1): the build volume x by y by z mm from
    the origin, as a box, with a grid on its floor every 10 mm (100 mm on
    a bed over a meter).  0 sizes: no bed. */
@@ -78,6 +81,10 @@ void ed_scn_set_bed(ed_scene *s, double x, double y, double z);
 /* Fill s->b[0..nb-1] (bed and axes first, model on top) and *bg. */
 void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
                   int lod, ed_bg *bg);
+
+/* The model's depth range also holds the scale figure: its faces know
+   (before backend.part). */
+void ed_scn_depth(const ed_scene *s, ed_pbatch *model);
 
 /* A frame's faces, after ed_scn_build: the model's (whose depth range
    also holds the scale figure), then the figure's. */

@@ -7,6 +7,7 @@
 #include "port/ed_port.h"
 #include "ui/app.h"
 #include "ui/probe.h"
+#include "ui/speed.h"
 #include "render/testscn.h"
 
 static void usage(void)
@@ -20,12 +21,12 @@ static void usage(void)
            "  -spin           start with the scene spinning\n"
            "  -fps <secs>     spin, print the frame rate after secs, quit\n");
     printf("  -mono           draw in black and white only\n"
-           "  -gl, -nogl      faces drawn by OpenGL, or not; the\n"
-           "                  default: OpenGL where it has hardware\n"
-           "  -pex, -nopex    faces drawn by PEX, or not; the default:\n"
-           "                  PEX on 12-bit or deeper boards\n"
+           "  -gl, -nogl      faces drawn by OpenGL, or not\n"
+           "  -pex, -nopex    faces drawn by PEX, or not\n"
            "  -phigs, -nophigs  faces drawn by HP-PHIGS, or not; the\n"
-           "                  default: as PEX\n");
+           "                  default: what a test at the first start\n"
+           "                  found fastest\n"
+           "  -speedtest      test that again\n");
     printf("  -probe          report display, visuals, extensions, input\n"
            "  -visual <id>    viewport visual: \"default\" or an id (0x23)\n"
            "  -v              verbose: print the visual and the scene\n"
@@ -39,7 +40,12 @@ int main(int argc, char **argv)
     const char *display_name = NULL;
     int i, j, probe = 0;
 
+    /* a test process of the speed test: nothing else */
+    if (argc == 5 && strcmp(argv[1], "-speedchild") == 0)
+        return ed_speed_child(argv[4], argv[2]);
+
     memset(&app, 0, sizeof app);
+    app.prog = argv[0];
     app.pex = -1;               /* the usePex resource decides */
     app.ogl = -1;               /* ... and useOpenGL */
     app.phigs = -1;             /* ... and usePhigs */
@@ -70,6 +76,8 @@ int main(int argc, char **argv)
             app.phigs = ED_HW_ON;
         } else if (strcmp(argv[i], "-nophigs") == 0) {
             app.phigs = ED_HW_OFF;
+        } else if (strcmp(argv[i], "-speedtest") == 0) {
+            app.speedtest = 1;
         } else if (strcmp(argv[i], "-gl") == 0) {
             app.ogl = ED_HW_ON;
         } else if (strcmp(argv[i], "-nogl") == 0) {

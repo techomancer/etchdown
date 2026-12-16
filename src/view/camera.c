@@ -62,6 +62,14 @@ void ed_cam_update(ed_camera *c, int w, int h)
         c->near_d = 0.001;
 }
 
+int ed_cam_same(const ed_camera *a, const ed_camera *b)
+{
+    return a->target.x == b->target.x && a->target.y == b->target.y &&
+           a->target.z == b->target.z && a->yaw == b->yaw &&
+           a->pitch == b->pitch && a->dist == b->dist && a->fov == b->fov &&
+           a->ortho == b->ortho && a->w == b->w && a->h == b->h;
+}
+
 void ed_cam_to_view(const ed_camera *c, ed_v3 p, double v[3])
 {
     ed_v3 r = ed_m4_point(&c->view, p);

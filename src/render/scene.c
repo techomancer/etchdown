@@ -166,6 +166,7 @@ static void free_lod(ed_scene *s)
     ed_free(s->bv);
     s->bv = NULL;
     s->nbv = 0;
+    s->lodok = 0;
 }
 
 void ed_scn_init(ed_scene *s)
@@ -181,6 +182,7 @@ void ed_scn_init(ed_scene *s)
     }
     s->bv = NULL;
     s->nbv = 0;
+    s->lodok = 0;
     for (i = 0; i < 4; i++) {
         s->axv[i] = ed_v3_make(i == 1 ? AXIS_LEN : 0.0,
                                i == 2 ? AXIS_LEN : 0.0,
@@ -292,15 +294,19 @@ static void add_box(ed_scene *s, const ed_box *b, int keep2)
 
 void ed_scn_set_mesh(ed_scene *s, const ed_wmesh *m)
 {
+    free_lod(s);
+    s->mesh = m;
+    s->mkey = 0;
+}
+
+static void make_lod(ed_scene *s)
+{
+    const ed_wmesh *m = s->mesh;
     const ed_wpart *p;
     int i, j, lvl, nsmall = 0, ncomplex = 0, keep2;
     double big;
 
-    free_lod(s);
-    s->mesh = m;
-    s->mkey = 0;
-    if (m == NULL)
-        return;
+    s->lodok = 1;
     for (i = 0; i < m->np; i++) {
         if (m->part[i].ne <= SMALL)
             nsmall += m->part[i].ne;
@@ -400,6 +406,8 @@ void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
     if (lod > ED_LOD_MAX)
         lod = ED_LOD_MAX;
     if (m != NULL && m->ne > 0) {
+        if (lod > 0 && !s->lodok)
+            make_lod(s);
         if (lod == 0) {
             batch(s, m->v, m->nv, m->e, m->ne, ED_COL_EDGE, ED_DASH_SOLID);
             if (s->nb > before) {
@@ -425,10 +433,15 @@ void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
     bg->horizon = c->ortho ? (double)c->h : ed_cam_horizon(c);
 }
 
-void ed_scn_faces(ed_scene *s, ed_backend *be, ed_pbatch *model)
+void ed_scn_depth(const ed_scene *s, ed_pbatch *model)
 {
     model->xv = s->fig.np > 0 ? s->figv : NULL;
     model->nxv = s->fig.np > 0 ? ED_FIG_NV : 0;
+}
+
+void ed_scn_faces(ed_scene *s, ed_backend *be, ed_pbatch *model)
+{
+    ed_scn_depth(s, model);
     be->faces(be, model);
     if (s->fig.np > 0)
         be->faces(be, &s->fig);

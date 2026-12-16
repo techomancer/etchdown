@@ -4,6 +4,8 @@
  * now only r_xwire.c) holds the X code.
  *
  * One frame:
+ *   part()     (if there is one) only a rectangle of the last frame
+ *              changed: draw that
  *   begin()    clear the model layer to the sky and ground
  *   faces()    the model's faces: nothing in Wireframe; filled in the
  *              background color (Hidden Line) or shaded (Shaded), with a
@@ -135,6 +137,9 @@ struct ed_backend {
     int    backedges;           /* hidden edges show dashed */
     int    lod;                 /* navigation detail: > 0 may draw faces
                                    at half resolution */
+    int    standin;             /* Wireframe in place of faces, while the
+                                   view moves or an edit goes on: edges
+                                   behind closed solids may be left out */
     /* set by expose(): what it showed there may be wrong (OpenGL draws
        nothing under other windows); the viewport draws a frame again
        and clears it */
@@ -145,6 +150,18 @@ struct ed_backend {
     int    redo;
 
     void (*resize)(ed_backend *b, int w, int h);
+    /* The next frame shows the last one's camera and style, and differs
+       from it only in r (x0 y0 x1 y1, the last two outside it); pb is its
+       faces() batch (after ed_scn_depth).  1: begin() .. lines() will
+       draw there alone; 0: they draw it all; -1: they always will, with
+       this style.  NULL: no backend can. */
+    int  (*part)(ed_backend *b, const ed_camera *c, const ed_pbatch *pb,
+                 const int *r);
+    /* Show the last picture again, s times as large, its first pixel at
+       (ox, oy) of the view, without overlays, and sky and ground around
+       it: quick, while the view moves.  The next thing to draw is a
+       whole frame.  0: it can't.  NULL: no backend can. */
+    int  (*again)(ed_backend *b, double s, double ox, double oy);
     void (*begin)(ed_backend *b, const ed_camera *c, const ed_bg *bg);
     void (*faces)(ed_backend *b, const ed_pbatch *pb);
     void (*polys)(ed_backend *b, const ed_pbatch *pb);

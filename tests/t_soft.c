@@ -2,12 +2,14 @@
    gives the same picture as drawing everything, and the damage it
    reports covers every pixel that changed. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "ed_test.h"
 #include "doc/model.h"
 #include "render/msnap.h"
 #include "render/scene.h"
+#include "render/demoscn.h"
 #include "render/testscn.h"
 #include "render/r_soft.h"
 
@@ -15,8 +17,10 @@
 #define H 240
 #define MAXR 64
 
-static void frame(ed_backend *be, ed_msnap *ms, ed_scene *s, ed_camera *c,
-                  const ed_style *st, int style)
+/* r: only this rectangle, NULL the whole frame.  0: it can't be. */
+static int part_frame(ed_backend *be, ed_msnap *ms, ed_scene *s,
+                      ed_camera *c, const ed_style *st, int style,
+                      const int *r)
 {
     ed_bg bg;
     int i;
@@ -25,12 +29,22 @@ static void frame(ed_backend *be, ed_msnap *ms, ed_scene *s, ed_camera *c,
     ed_ms_profile(ms, c);
     ed_scn_build(s, c, st, 0, &bg);
     be->style = style;
+    ed_scn_depth(s, &ms->allf);
+    if (r != NULL && !be->part(be, c, &ms->allf, r))
+        return 0;
     be->begin(be, c, &bg);
     ed_scn_faces(s, be, &ms->allf);
     be->polys(be, &ms->faces);
     for (i = 0; i < s->nb; i++)
         be->lines(be, &s->b[i]);
     be->compose(be, NULL, 0);
+    return 1;
+}
+
+static void frame(ed_backend *be, ed_msnap *ms, ed_scene *s, ed_camera *c,
+                  const ed_style *st, int style)
+{
+    part_frame(be, ms, s, c, st, style, NULL);
 }
 
 /* pixels of 0xRRGGBB c in the w x h picture p, all or in the 3 x 3
@@ -159,6 +173,85 @@ static void t_figure(void)
     ed_md_free(&m);
 }
 
+/* A rectangle drawn alone (ed_backend.part) is the same there as in a
+   whole frame, and the rest stays.  So that it must be drawn, the faces
+   get other colors between. */
+static void part_test(const char *name)
+{
+    ed_model m;
+    ed_msnap ms;
+    ed_scene s;
+    ed_style st;
+    ed_camera c;
+    ed_backend *a, *b;
+    const unsigned char *p;
+    unsigned char *pic[2];
+    int k, i, x, y, r[4], w, h, v, bad, style;
+
+    ed_md_init(&m);
+    ed_ms_init(&ms);
+    ed_scn_init(&s);
+    memset(&st, 0, sizeof st);
+    st.axes = st.ground = st.figure = 1;
+    if (!ed_ts_build(&m.s, name))
+        ed_ds_build(&m, name);
+    ed_ms_build(&ms, &m, 0, 1);
+    ed_ms_attach(&ms, &s, 0);
+    pic[0] = (unsigned char *)malloc((size_t)W * H * 3);
+    pic[1] = (unsigned char *)malloc((size_t)W * H * 3);
+    a = ed_sw_create(W, H);
+    b = ed_sw_create(W, H);
+    ed_cam_init(&c);
+    srand(7);
+    for (k = 0; k < 12; k++) {
+        c.yaw = 0.5 * k;
+        c.pitch = 0.1 * (k % 7) - 0.1;
+        c.dist = k % 4 == 3 ? 60.0 : 150.0 + 40.0 * (k % 5);
+        c.ortho = k % 6 == 5;
+        style = k % 3 == 1 ? ED_STYLE_HIDDEN : ED_STYLE_SHADED;
+        a->xray = b->xray = k % 5 == 4;
+        a->backedges = b->backedges = k % 4 == 2;
+        for (v = 0; v < 2; v++) {
+            for (i = 0; i < 2 * ms.allf.np; i++)
+                ms.argb[i] = v ? 0xC04020UL : 0x60A0E0UL;
+            if (v == 1) {
+                frame(b, &ms, &s, &c, &st, style);
+                memcpy(pic[1], ed_sw_pixels(b, &w, &h), (size_t)W * H * 3);
+                break;
+            }
+            frame(a, &ms, &s, &c, &st, style);
+            memcpy(pic[0], ed_sw_pixels(a, &w, &h), (size_t)W * H * 3);
+        }
+        for (i = 0; i < 4; i++) {       /* one after the other */
+            r[0] = rand() % (W - 2);
+            r[1] = rand() % (H - 2);
+            r[2] = r[0] + 1 + rand() % (W - r[0]);
+            r[3] = r[1] + 1 + rand() % (H - r[1]);
+            ED_CHECK(part_frame(a, &ms, &s, &c, &st, style, r));
+            for (y = r[1]; y < r[3]; y++)
+                memcpy(pic[0] + 3 * ((long)y * W + r[0]),
+                       pic[1] + 3 * ((long)y * W + r[0]),
+                       (size_t)(r[2] - r[0]) * 3);
+            p = ed_sw_pixels(a, &w, &h);
+            for (x = 0, bad = 0; x < W * H; x++)
+                bad += memcmp(p + 3 * x, pic[0] + 3 * x, 3) != 0;
+            ED_CHECK(bad == 0);
+            if (bad)
+                printf("part: %s view %d: %d pixels\n", name, k, bad);
+        }
+        /* not for another view */
+        c.yaw += 0.1;
+        ED_CHECK(!part_frame(a, &ms, &s, &c, &st, style, r));
+    }
+    a->close(a);
+    b->close(b);
+    free(pic[0]);
+    free(pic[1]);
+    ed_ms_free(&ms);
+    ed_scn_free(&s);
+    ed_md_free(&m);
+}
+
 void t_soft(void)
 {
     static const int styles[8] = {
@@ -279,4 +372,6 @@ void t_soft(void)
     ed_scn_free(&s);
     ed_md_free(&m);
     t_figure();
+    part_test("stairs");
+    part_test("house");
 }

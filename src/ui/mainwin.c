@@ -352,7 +352,7 @@ static void info_update(ed_app *a)
 
 static void info_cb(void *ctx, int what)
 {
-    if (what & (ED_MD_GEOM | ED_MD_SEL))
+    if (what & (ED_MD_GEOM | ED_MD_MOVE | ED_MD_SEL))
         info_update((ed_app *)ctx);
 }
 

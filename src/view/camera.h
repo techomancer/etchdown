@@ -40,6 +40,8 @@ typedef struct {
 void ed_cam_init(ed_camera *c);
 void ed_cam_orbit(ed_camera *c, double dyaw, double dpitch);
 void ed_cam_update(ed_camera *c, int w, int h);
+/* 1: both show the same view */
+int  ed_cam_same(const ed_camera *a, const ed_camera *b);
 
 /* Project a point; returns 0 if it is behind the near plane. */
 int  ed_cam_project(const ed_camera *c, ed_v3 p, double *sx, double *sy);

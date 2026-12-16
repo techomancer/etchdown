@@ -41,7 +41,8 @@ enum {
     ED_VC_XRAY,         /* arg: on/off, View > Face Style > X-ray */
     ED_VC_BACKEDGES,    /* arg: on/off, ... > Back Edges */
     ED_VC_NAVWIRE,      /* arg: on/off, ... > Wireframe While Moving */
-    ED_VC_EDITWIRE      /* arg: on/off, ... > Wireframe While Editing */
+    ED_VC_EDITWIRE,     /* arg: on/off, ... > Wireframe While Editing */
+    ED_VC_NAVSLIDE      /* arg: on/off, ... > Slide Picture to Pan, Zoom */
 };
 
 /* ed_vp_state: what a menu check mark shows */

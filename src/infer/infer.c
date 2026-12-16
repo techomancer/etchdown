@@ -56,20 +56,12 @@ int ed_inf_remember(ed_icache *ic)
     return 1;
 }
 
-static int same_cam(const ed_camera *a, const ed_camera *b)
-{
-    return memcmp(&a->target, &b->target, sizeof a->target) == 0 &&
-           a->yaw == b->yaw && a->pitch == b->pitch && a->dist == b->dist &&
-           a->fov == b->fov && a->ortho == b->ortho && a->w == b->w &&
-           a->h == b->h;
-}
-
 static void project(ed_icache *ic, ed_eset *s, const ed_camera *cam)
 {
     int i, n = ED_GN(s, ED_GV);
 
-    if (ic->valid && ic->ver == s->ver && ic->n == n && same_cam(&ic->cam,
-                                                                cam))
+    if (ic->valid && ic->set == s && ic->ver == s->ver && ic->n == n &&
+        ed_cam_same(&ic->cam, cam))
         return;
     if (n > ic->cap) {
         ic->cap = n + n / 2;
@@ -83,6 +75,7 @@ static void project(ed_icache *ic, ed_eset *s, const ed_camera *cam)
                                            &ic->xy[2 * i],
                                            &ic->xy[2 * i + 1]));
     ic->n = n;
+    ic->set = s;
     ic->ver = s->ver;
     ic->cam = *cam;
     ic->valid = 1;

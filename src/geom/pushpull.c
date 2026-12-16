@@ -35,6 +35,7 @@
 #include <math.h>
 #include <string.h>
 #include "port/ed_port.h"
+#include "math/bbox.h"
 #include "math/seg.h"
 #include "geom/gops.h"
 
@@ -873,4 +874,272 @@ int ed_g_pushpull(ed_eset *s, ed_h f, double dist, int newface,
         rc = ED_G_FAIL;
     }
     return rc;
+}
+
+/* ---- a push that goes on ------------------------------------------- */
+
+/* While the mouse drags a face, most moves change nothing but how far
+   it is: the same vertices, edges and faces, with the new face's
+   corners further on.  Finding those once and moving them costs a small
+   part of undoing the push and doing it again.
+
+   The shape stays the same as long as the moving outline has met
+   nothing.  It meets a vertex that lies under the face or on its
+   outline (seen along the push), an edge that passes a corner or
+   crosses an edge of the outline, and what limit() finds.  Past that,
+   the sides weld to what is there: each push in full. */
+
+#define GRIP 100.0              /* this many tolerances from both ends */
+
+typedef struct {
+    double hi, tol;
+} meet;
+
+static void met(meet *m, double t)
+{
+    if (t > m->tol && t < m->hi)    /* else at the start: always there */
+        m->hi = t;
+}
+
+/* How near q comes to segment ab in the plane across n, squared; *u:
+   where on ab.  Both dropped on that plane. */
+static double near_seg(ed_v3 a, ed_v3 b, ed_v3 q, ed_v3 n, double *u)
+{
+    ed_v3 ab = ed_v3_sub(b, a), w = ed_v3_sub(q, a);
+    double l;
+
+    ab = ed_v3_sub(ab, ed_v3_scale(n, ed_v3_dot(ab, n)));
+    w = ed_v3_sub(w, ed_v3_scale(n, ed_v3_dot(w, n)));
+    l = ed_v3_dot(ab, ab);
+    *u = l > 0.0 ? ed_v3_dot(w, ab) / l : 0.0;
+    *u = *u < 0.0 ? 0.0 : *u > 1.0 ? 1.0 : *u;
+    w = ed_v3_sub(w, ed_v3_scale(ab, *u));
+    return ed_v3_dot(w, w);
+}
+
+/* What the outline L of face f of s (as it was before the push) meets
+   along dir, into m. */
+static void meets(ed_eset *s, ed_h f, const ed_gloops *L, ed_v3 dir,
+                  int str, meet *m)
+{
+    ed_v3 n = GF(f)->pl.n, p0 = L->p[0], a, b, q, lo, hi;
+    double r = 4.0 * m->tol, t, ta, tb, u;
+    ed_box box;
+    ed_u8 *on;
+    int i, j, ax = ed_g_dom(n), ux = (ax + 1) % 3, wx = (ax + 2) % 3;
+    ed_h v0, v1;
+
+    /* what is not over the outline's box is not met (the box across the
+       push, with the slope of n against its main axis taken in) */
+    ed_box_clear(&box);
+    for (i = 0; i < L->np; i++)
+        ed_box_add(&box, L->p[i]);
+    lo = box.lo;
+    hi = box.hi;
+    on = (ed_u8 *)ed_calloc((size_t)ED_GN(s, ED_GV), 1);
+    for (i = 0; i < L->np; i++)
+        on[L->v[i]] = 1;
+    for (i = 1; i < ED_GN(s, ED_GV); i++) {
+        if (on[i] || !ed_g_alive(s, ED_GV, (ed_h)i))
+            continue;
+        a = GV(i)->p;
+        t = ed_v3_dot(ed_v3_sub(a, p0), dir);
+        if (t <= m->tol)
+            continue;
+        q = ed_v3_sub(a, ed_v3_scale(dir, t));
+        if (c2(q, ux) < c2(lo, ux) - r || c2(q, ux) > c2(hi, ux) + r ||
+            c2(q, wx) < c2(lo, wx) - r || c2(q, wx) > c2(hi, wx) + r)
+            continue;
+        if (inside(L, n, q) || on_outline(L, q, r))
+            met(m, t);
+    }
+    for (i = 1; i < ED_GN(s, ED_GE); i++) {
+        if (!ed_g_alive(s, ED_GE, (ed_h)i))
+            continue;
+        v0 = GE(i)->v[0];
+        v1 = GE(i)->v[1];
+        a = GV(v0)->p;
+        b = GV(v1)->p;
+        ta = ed_v3_dot(ed_v3_sub(a, p0), dir);
+        tb = ed_v3_dot(ed_v3_sub(b, p0), dir);
+        if (ta <= m->tol && tb <= m->tol)
+            continue;
+        a = ed_v3_sub(a, ed_v3_scale(dir, ta));
+        b = ed_v3_sub(b, ed_v3_scale(dir, tb));
+        if ((c2(a, ux) < c2(lo, ux) - r && c2(b, ux) < c2(lo, ux) - r) ||
+            (c2(a, ux) > c2(hi, ux) + r && c2(b, ux) > c2(hi, ux) + r) ||
+            (c2(a, wx) < c2(lo, wx) - r && c2(b, wx) < c2(lo, wx) - r) ||
+            (c2(a, wx) > c2(hi, wx) + r && c2(b, wx) > c2(hi, wx) + r))
+            continue;
+        for (j = 0; j < L->np; j++) {
+            if (L->v[j] != v0 && L->v[j] != v1 &&
+                near_seg(a, b, L->p[j], n, &u) <= r * r)
+                met(m, ta + u * (tb - ta));
+            if (GE(L->e[j])->v[0] == v0 || GE(L->e[j])->v[0] == v1 ||
+                GE(L->e[j])->v[1] == v0 || GE(L->e[j])->v[1] == v1)
+                continue;
+            if (cross2(a, b, GV(GE(L->e[j])->v[0])->p,
+                       GV(GE(L->e[j])->v[1])->p, ax, m->tol, &u))
+                met(m, ta + u * (tb - ta));
+        }
+    }
+    ed_free(on);
+    t = limit(s, f, L, dir, 1.0e30, str);
+    if (t < 1.0e30)
+        met(m, t > 2.0 * m->tol ? t : 2.0 * m->tol);
+}
+
+void ed_g_gripfree(ed_ggrip *g)
+{
+    ed_hv_free(&g->v);
+    ed_hv_free(&g->cu);
+    ed_hv_free(&g->f);
+    ed_free(g->p);
+    ed_free(g->c);
+    ed_free(g->fd);
+    memset(g, 0, sizeof *g);
+}
+
+/* the corners, curves and faces at the new place; 0: something there
+   is not the outline's alone */
+static int grip_parts(ed_eset *s, const ed_gloops *L, const ed_jrnl *j,
+                      ed_ggrip *g)
+{
+    ed_v3 dv = ed_v3_scale(g->n, g->d), p;
+    ed_u8 *mv, *fs = NULL;
+    ed_h v, e, e0, c, c0, l, f;
+    double t, dn;
+    int i, k, want = 0, ok = 0, all;
+
+    mv = (ed_u8 *)ed_calloc((size_t)ED_GN(s, ED_GV), 1);
+    for (i = 0; i < L->np; i++) {           /* its corners, each once */
+        for (k = 0; k < i && L->v[k] != L->v[i]; k++)
+            ;
+        want += k == i;
+    }
+    g->p = (ed_v3 *)ed_malloc((size_t)(want + 1) * sizeof(ed_v3));
+    for (i = 0; i < j->n; i++) {
+        v = j->r[i].h;
+        if (j->r[i].kind != ED_GV || !ed_g_alive(s, ED_GV, v))
+            continue;
+        p = GV(v)->p;
+        t = ed_v3_dot(ed_v3_sub(p, L->p[0]), g->n);
+        if (fabs(t - g->d) > 8.0 * s->tol)
+            continue;
+        for (k = 0; k < L->np; k++)
+            if (ed_v3_dist(ed_v3_add(L->p[k], dv), p) <= 1e-9 *
+                (1.0 + ed_v3_len(p)))
+                break;
+        if (k == L->np || g->v.n == want)
+            goto out;
+        mv[v] = 1;
+        g->p[g->v.n] = L->p[k];
+        ed_hv_push(&g->v, v);
+    }
+    if (g->v.n != want)
+        goto out;
+    /* their faces: those in the new plane go on with them, the others
+       must hold the push direction */
+    fs = (ed_u8 *)ed_calloc((size_t)ED_GN(s, ED_GF), 1);
+    for (i = 0; i < g->v.n; i++) {
+        v = g->v.a[i];
+        e0 = e = GV(v)->e;
+        do {
+            if (mv[GE(e)->v[0]] && mv[GE(e)->v[1]] && GE(e)->cu != 0 &&
+                !ed_hv_has(&g->cu, GE(e)->cu))
+                ed_hv_push(&g->cu, GE(e)->cu);
+            c0 = c = GE(e)->c;
+            while (c != 0) {
+                f = ed_g_cface(s, c);
+                if (!fs[f]) {
+                    fs[f] = 1;
+                    dn = ed_v3_dot(GF(f)->pl.n, g->n);
+                    if (1.0 - fabs(dn) <= PARALLEL) {
+                        all = 1;
+                        for (l = GF(f)->l; l != 0; l = GL(l)->n) {
+                            ed_h q0 = GL(l)->c, q = q0;
+
+                            do {
+                                all &= mv[ed_g_cfrom(s, q)];
+                                q = GC(q)->n;
+                            } while (q != q0);
+                        }
+                        if (!all)
+                            goto out;
+                        ed_hv_push(&g->f, f);
+                    } else if (fabs(dn) > PERP) {
+                        goto out;
+                    }
+                }
+                c = GC(c)->rn;
+                if (c == c0)
+                    break;
+            }
+            e = ed_g_dnext(s, e, v);
+        } while (e != e0);
+    }
+    g->c = (ed_v3 *)ed_malloc((size_t)(g->cu.n + 1) * sizeof(ed_v3));
+    for (i = 0; i < g->cu.n; i++)
+        g->c[i] = ed_v3_sub(GU(g->cu.a[i])->c, dv);
+    g->fd = (double *)ed_malloc((size_t)(g->f.n + 1) * sizeof(double));
+    for (i = 0; i < g->f.n; i++)
+        g->fd[i] = GF(g->f.a[i])->pl.d +
+                   ed_v3_dot(GF(g->f.a[i])->pl.n, dv);
+    ok = 1;
+out:
+    ed_free(mv);
+    ed_free(fs);
+    return ok;
+}
+
+int ed_g_grip(ed_eset *was, ed_eset *s, ed_h f, double dist, int newface,
+              const ed_jrnl *j, ed_ggrip *g)
+{
+    ed_gloops L;
+    meet m;
+    int str;
+
+    ed_g_gripfree(g);
+    if (!ed_g_alive(was, ED_GF, f) || j == NULL)
+        return 0;
+    g->n = ED_GFP(was, f)->pl.n;
+    g->d = dist;
+    ed_g_floops(was, f, &L);
+    m.tol = s->tol;
+    m.hi = 1.0e30;
+    str = !newface && stretchable(was, f, &L, g->n);
+    meets(was, f, &L, ed_v3_scale(g->n, dist < 0.0 ? -1.0 : 1.0), str, &m);
+    g->lo = GRIP * s->tol;
+    g->hi = m.hi - GRIP * s->tol;
+    g->ok = fabs(dist) >= g->lo && fabs(dist) <= g->hi &&
+            grip_parts(s, &L, j, g);
+    ed_g_lfree(&L);
+    return g->ok;
+}
+
+int ed_g_slide(ed_eset *s, ed_ggrip *g, double dist)
+{
+    ed_v3 dv;
+    ed_plane pl;
+    ed_gcurve u;
+    int i;
+
+    if (!g->ok || (dist < 0.0) != (g->d < 0.0) || fabs(dist) < g->lo ||
+        fabs(dist) > g->hi)
+        return 0;
+    dv = ed_v3_scale(g->n, dist);
+    for (i = 0; i < g->v.n; i++)
+        ed_g_vmove(s, g->v.a[i], ed_v3_add(g->p[i], dv));
+    for (i = 0; i < g->f.n; i++) {
+        pl = GF(g->f.a[i])->pl;
+        pl.d = g->fd[i] - ed_v3_dot(pl.n, dv);
+        ed_g_fplane(s, g->f.a[i], &pl);
+    }
+    for (i = 0; i < g->cu.n; i++) {
+        u = *GU(g->cu.a[i]);
+        u.c = ed_v3_add(g->c[i], dv);
+        ed_g_setcurve(s, g->cu.a[i], &u);
+    }
+    g->d = dist;
+    return 1;
 }
