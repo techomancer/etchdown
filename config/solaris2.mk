@@ -1,3 +1,17 @@
-# config/solaris2.mk - SunOS 5.x.  Stub until the port wave (PLAN.md).
-# Notes for then: -I/usr/openwin/include -I/usr/dt/include,
-# -L/usr/openwin/lib -L/usr/dt/lib, and -lsocket -lnsl.
+# config/solaris2.mk - Solaris 7 and later (SunOS 5.7+) on SPARC, gcc.
+# X11 in /usr/openwin, Motif 2.1 from CDE in /usr/dt.  -R: the run
+# path, so the program finds the libraries without LD_LIBRARY_PATH.
+# -isystem: the system headers' #pragma ident warns in gcc.
+# OGLDEFS, OGLLIBS: config/solgl.mk ("make solaris2gl").
+
+PLATFORM = solaris2
+CC       = gcc
+DEFS     = -DOC_SOLARIS -D__EXTENSIONS__ $(OGLDEFS)
+OPT      = -O
+WARN     = -Wall
+XINC     = -isystem /usr/dt/include -isystem /usr/openwin/include
+XLIBDIR  = -L/usr/dt/lib -L/usr/openwin/lib \
+           -R/usr/dt/lib -R/usr/openwin/lib
+XLIBS    = $(OGLLIBS) -lXm -lXt -lXext -lX11
+SYSLIBS  = -lsocket -lnsl -lm
+LDFLAGS  =

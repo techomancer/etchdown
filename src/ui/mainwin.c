@@ -201,6 +201,8 @@ static const char *target(void)
     return "HP-UX 10";
 #elif defined(OC_AIX3)
     return "AIX 3";
+#elif defined(OC_AIX53)
+    return "AIX 5.3";
 #elif defined(OC_AIX4)
     return "AIX 4";
 #elif defined(OC_IRIX4)
@@ -211,6 +213,10 @@ static const char *target(void)
     return "IRIX 6";
 #elif defined(OC_OSF1)
     return "OSF/1";
+#elif defined(OC_SUNOS4)
+    return "SunOS 4";
+#elif defined(OC_SOLARIS)
+    return "Solaris";
 #elif defined(OC_LINUX)
     return "Linux";
 #else

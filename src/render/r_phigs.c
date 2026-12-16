@@ -123,6 +123,7 @@ struct ed_phigs {
     Window           win;
     int              w, h;      /* the workstation's window size */
     int              open;      /* the workstation is open */
+    int              wstype;    /* PWODDX, or PWODSX: one buffer */
     int              shown;     /* the structure posted to it, or 0 */
     int              next;      /* ... and the one a frame goes into */
     int              hatch;     /* a hatch style; 0: none */
@@ -216,10 +217,16 @@ static int ws_open(ed_phigs *p, int w, int h)
     if (!XGetWindowAttributes(p->dpy, p->win, &wa))
         return 0;
     mask = wa.your_event_mask;
-    pescape_u5((const Pint *)(void *)p->dpy,
-               (const Pint *)(void *)(size_t)p->win, (void *)&conid);
-    popen_ws(WS, (void *)(size_t)conid, PWODDX);
-    pinq_ws_st(&st);
+    for (i = 0; i < 2; i++) {
+        conid = 0;
+        pescape_u5((const Pint *)(void *)p->dpy,
+                   (const Pint *)(void *)(size_t)p->win, (void *)&conid);
+        popen_ws(WS, (void *)(size_t)conid, p->wstype);
+        pinq_ws_st(&st);
+        if (st == PWS_ST_WSOP || p->wstype == PWODSX)
+            break;
+        p->wstype = PWODSX;     /* too few planes for two buffers */
+    }
     if (st != PWS_ST_WSOP)
         return 0;
     /* the window's events stay ours */
@@ -298,6 +305,8 @@ ed_phigs *ed_ph_open(Display *dpy, Window win, Visual *vis, char *why,
     p = (ed_phigs *)ed_calloc(1, sizeof *p);
     p->dpy = dpy;
     p->win = win;
+    /* 8 planes make no two TrueColor buffers (HP-UX 9 Artist) */
+    p->wstype = depth > 8 ? PWODDX : PWODSX;
     XSync(dpy, False);
     if (!ws_open(p, wa.width, wa.height)) {
         free_ph(p);

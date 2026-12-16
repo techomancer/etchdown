@@ -19,10 +19,12 @@ IRIX 5.3
 | Platform | CPU | Graphics acceleration |
 |---|---|---|
 | HP-UX 9, 10.20, 11.x | PA-RISC | PEX 5.1, HP-PHIGS (HP-UX 11), OpenGL (HP-UX 11) |
-| AIX 3.2, 4.x, 5.1 | POWER | OpenGL, IBM GL 3.2 (AIX 3.2, 4.x) |
+| HP-UX 11.31 | Itanium | none |
+| AIX 3.2 to 7.1 | POWER | OpenGL, IBM GL 3.2 (AIX 3.2, 4.x) |
 | IRIX 4.0.5, 5.3, 6.5 | MIPS | IRIS GL (IRIX 4, 5), OpenGL (IRIX 6.5) |
 | OSF/1 3.2, Digital UNIX 4.0, Tru64 5.1 | Alpha | none |
 | SunOS 4.1 | SPARC | none |
+| Solaris 7 to 10 | SPARC | OpenGL |
 | Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.
