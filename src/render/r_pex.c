@@ -4,9 +4,10 @@
  * The view: PEX's orientation matrix is the camera's view matrix, and
  * its mapping matrix makes the same projection as camera.c, into an NPC
  * box as wide as 1 and as high as h / w.  Depth in NPC grows toward the
- * eye.  View 1 draws the faces; view 2 is the same a little nearer to
- * the eye (BIAS), for lines and hatching, so that a face's own edges
- * show on it.  Faces are culled and colored here (r_soft.c's colors);
+ * eye.  View 1 draws the faces; view 4 is the same a little nearer to
+ * the eye (BIAS), for edges and hatching, so that a face's own edges
+ * show on it; views 2 and 3 lie between, for the bed and the axes.
+ * Faces are culled and colored here (r_soft.c's colors);
  * PEX transforms, clips, fills and tests depth.
  */
 #include <string.h>
@@ -118,6 +119,8 @@ struct ed_pex {
     int              state;
     int              nfaces;    /* faces() calls this frame */
     int              among;     /* the eye is among the faces: no culling */
+    double           nz;        /* the near plane */
+    ed_gvcut        *cut;
     PEXCoord        *pt;        /* points of one polygon or edge chunk */
     int              cappt;
     PEXVertexRGB    *vc;        /* ... with colors (smooth faces) */
@@ -243,6 +246,7 @@ static void free_px(ed_pex *p)
     ed_free(p->pt);
     ed_free(p->vc);
     ed_free(p->lv);
+    ed_gv_cut_free(p->cut);
     ed_free(p);
 }
 
@@ -275,6 +279,7 @@ ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
     XFree((char *)t);
 
     p = (ed_pex *)ed_calloc(1, sizeof *p);
+    p->cut = ed_gv_cut_create();
     p->dpy = dpy;
     p->win = win;
     p->back = 1;
@@ -355,16 +360,17 @@ static void set_size(ed_pex *p, int w, int h)
     PEXChangeRenderer(p->dpy, p->rdr, PEXRANPCSubVolume, &ra);
 }
 
-/* views 1 (faces) and 2 (lines), for depths nz .. fz (perspective:
-   nz .. infinity) */
+/* views 1 (faces) and 1 + ed_gv_level() (lines, nearer and nearer), for
+   depths nz .. fz (perspective: nz .. infinity) */
 static void set_views(ed_pex *p, double nz, double fz)
 {
     const ed_camera *c = p->cam;
-    PEXViewEntry ve[2];
-    double s, k, a = (double)c->h / c->w;
+    PEXViewEntry ve[1 + ED_GV_LEVELS];
+    double s, k, a = (double)c->h / c->w, bias;
     int i, j, v;
 
-    for (v = 0; v < 2; v++) {
+    for (v = 0; v <= ED_GV_LEVELS; v++) {
+        bias = BIAS * v / ED_GV_LEVELS;
         memset(&ve[v], 0, sizeof ve[v]);
         ve[v].clip_flags = PEXClippingAll;
         ve[v].clip_limits.max.x = 1.0;
@@ -380,7 +386,7 @@ static void set_views(ed_pex *p, double nz, double fz)
             ve[v].mapping[0][2] = 0.5f;
             ve[v].mapping[1][1] = (float)s;
             ve[v].mapping[1][2] = (float)(0.5 * a);
-            ve[v].mapping[2][3] = (float)(nz * (v ? 1.0 + BIAS : 1.0));
+            ve[v].mapping[2][3] = (float)(nz * (1.0 + bias));
             ve[v].mapping[3][2] = 1.0f;
         } else {
             s = c->scale / c->w;
@@ -390,11 +396,12 @@ static void set_views(ed_pex *p, double nz, double fz)
             ve[v].mapping[1][1] = (float)s;
             ve[v].mapping[1][3] = (float)(0.5 * a);
             ve[v].mapping[2][2] = (float)-k;
-            ve[v].mapping[2][3] = (float)(fz * k + (v ? BIAS : 0.0));
+            ve[v].mapping[2][3] = (float)(fz * k + bias);
             ve[v].mapping[3][3] = 1.0f;
         }
     }
-    PEXSetTableEntries(p->dpy, p->views, 1, 2, PEXLUTView, (PEXPointer)ve);
+    PEXSetTableEntries(p->dpy, p->views, 1, 1 + ED_GV_LEVELS, PEXLUTView,
+                       (PEXPointer)ve);
 }
 
 /* Start drawing, with a depth range that fits the first faces (pb, or
@@ -405,6 +412,7 @@ static void start(ed_pex *p, const ed_pbatch *pb)
     double nz, fz;
 
     p->among = ed_gv_range(c, pb, &nz, &fz);
+    p->nz = nz;
     set_size(p, c->w, c->h);
     set_views(p, nz, fz);
     PEXBeginRendering(p->dpy, p->mb[p->back], p->rdr);
@@ -562,11 +570,22 @@ static void send_poly(ed_pex *px, const ed_pbatch *pb, int p, int k0,
                       int cls)
 {
     const ed_camera *c = px->cam;
+    const ed_pbatch *cut;
     PEXFacetData none;
     double n[3];
     const double *vn;
     int nl = pb->nloop[p], l, i, cnt, at = 0, nidx = 0, shape;
 
+    if (px->among) {
+        cut = ed_gv_cut(px->cut, c, px->nz, pb, p, k0, off0, smooth);
+        if (cut == NULL)
+            return;
+        if (cut != pb) {
+            pb = cut;
+            k0 = off0 = 0;
+            nl = pb->nloop[0];
+        }
+    }
     for (l = 0; l < nl; l++)
         nidx += pb->llen[k0 + l];
     grow(px, nidx, nl, smooth);
@@ -706,7 +725,7 @@ void ed_px_polys(ed_pex *px, const ed_pbatch *pb)
         start(px, NULL);
     if (px->state != DRAWING)
         return;
-    PEXSetViewIndex(px->dpy, px->rdr, PEXOCRender, 2);
+    PEXSetViewIndex(px->dpy, px->rdr, PEXOCRender, 1 + ED_GV_LEVELS);
     PEXSetInteriorStyle(px->dpy, px->rdr, PEXOCRender,
                         PEXInteriorStyleHatch);
     PEXSetInteriorStyleIndex(px->dpy, px->rdr, PEXOCRender, px->hatch);
@@ -740,7 +759,8 @@ int ed_px_lines(ed_pex *px, const ed_lbatch *lb, int (*poll)(void *),
         start(px, NULL);
     if (px->state != DRAWING)
         return 1;
-    PEXSetViewIndex(px->dpy, px->rdr, PEXOCRender, 2);
+    PEXSetViewIndex(px->dpy, px->rdr, PEXOCRender,
+                    1 + ed_gv_level(lb->color));
     rgbf(ed_sw_rgb(lb->color), &col.rgb);
     PEXSetLineColor(px->dpy, px->rdr, PEXOCRender, PEXColorTypeRGB, &col);
     type = lb->dash == ED_DASH_DOT ? PEXLineTypeDotted

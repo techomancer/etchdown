@@ -8,10 +8,10 @@
  * as r_pex.c's (PHIGS and PEX share it), the camera's view matrix and
  * a mapping matrix that makes camera.c's projection, into an NPC box
  * as wide as 1 and as high as h / w, with depth growing toward the
- * eye.  View 1 draws the
- * faces; view 2 is the same a little nearer to the eye (BIAS), for
- * lines and hatching, so that a face's own edges show on it; view 3 is
- * the box itself, for the sky.  Faces are culled and colored here
+ * eye.  View 1 draws the faces; view 4 is the same a little nearer to
+ * the eye (BIAS), for edges and hatching, so that a face's own edges
+ * show on it; views 2 and 3 lie between, for the bed and the axes; view
+ * 5 is the box itself, for the sky.  Faces are culled and colored here
  * (r_soft.c's colors); PHIGS transforms, clips, fills and tests depth.
  */
 #include <string.h>
@@ -110,8 +110,9 @@ void ed_ph_close(ed_phigs *p)
 #define S_A     1               /* the two frame structures */
 #define S_B     2
 #define V_FACES 1               /* views: the faces */
-#define V_LINES 2               /* ... lines and hatching, nearer */
-#define V_SKY   3               /* ... the NPC box: the sky */
+#define V_LINES (V_FACES + ED_GV_LEVELS)        /* ... edges and hatching,
+                                   nearer; between: ed_gv_level() */
+#define V_SKY   (V_LINES + 1)   /* ... the NPC box: the sky */
 #define CHUNK   1024            /* edges per element (and poll) */
 #define BIAS    0.005           /* lines and hatching: this much nearer */
 #define NO_Z    (-1)            /* HLHSR identifier: no depth test */
@@ -132,6 +133,8 @@ struct ed_phigs {
     int              state;
     int              nfaces;    /* faces() calls this frame */
     int              among;     /* the eye is among the faces: no culling */
+    double           nz;        /* the near plane */
+    ed_gvcut        *cut;
     int              convex;    /* the convexity flag set: 1, 0, -1 none */
     int              smooth;    /* the shading method set: by corners */
     Ppoint3         *pt;        /* points of one polygon or edge chunk */
@@ -270,6 +273,7 @@ static void free_ph(ed_phigs *p)
     ed_free(p->pt);
     ed_free(p->rgb);
     ed_free(p->vl);
+    ed_gv_cut_free(p->cut);
     ed_free(p);
 }
 
@@ -303,6 +307,7 @@ ed_phigs *ed_ph_open(Display *dpy, Window win, Visual *vis, char *why,
         return NULL;
     }
     p = (ed_phigs *)ed_calloc(1, sizeof *p);
+    p->cut = ed_gv_cut_create();
     p->dpy = dpy;
     p->win = win;
     /* 8 planes make no two TrueColor buffers (HP-UX 9 Artist) */
@@ -353,16 +358,17 @@ static int set_size(ed_phigs *p, int w, int h)
     return ws_open(p, w, h);
 }
 
-/* views V_FACES and V_LINES, for depths nz .. fz (perspective:
+/* views V_FACES to V_LINES, for depths nz .. fz (perspective:
    nz .. infinity) */
 static void set_views(ed_phigs *p, double nz, double fz)
 {
     const ed_camera *c = p->cam;
     Pview_rep3 vr;
-    double s, k, a = (double)c->h / c->w;
+    double s, k, a = (double)c->h / c->w, bias;
     int i, j, v;
 
-    for (v = 0; v < 2; v++) {
+    for (v = 0; v <= ED_GV_LEVELS; v++) {
+        bias = BIAS * v / ED_GV_LEVELS;
         memset(&vr, 0, sizeof vr);
         vr.clip_limit.x_max = 1.0f;
         vr.clip_limit.y_max = (Pfloat)a;
@@ -378,7 +384,7 @@ static void set_views(ed_phigs *p, double nz, double fz)
             vr.map_matrix[0][2] = 0.5f;
             vr.map_matrix[1][1] = (Pfloat)s;
             vr.map_matrix[1][2] = (Pfloat)(0.5 * a);
-            vr.map_matrix[2][3] = (Pfloat)(nz * (v ? 1.0 + BIAS : 1.0));
+            vr.map_matrix[2][3] = (Pfloat)(nz * (1.0 + bias));
             vr.map_matrix[3][2] = 1.0f;
         } else {
             s = c->scale / c->w;
@@ -388,10 +394,10 @@ static void set_views(ed_phigs *p, double nz, double fz)
             vr.map_matrix[1][1] = (Pfloat)s;
             vr.map_matrix[1][3] = (Pfloat)(0.5 * a);
             vr.map_matrix[2][2] = (Pfloat)-k;
-            vr.map_matrix[2][3] = (Pfloat)(fz * k + (v ? BIAS : 0.0));
+            vr.map_matrix[2][3] = (Pfloat)(fz * k + bias);
             vr.map_matrix[3][3] = 1.0f;
         }
-        pset_view_rep3(WS, v ? V_LINES : V_FACES, &vr);
+        pset_view_rep3(WS, V_FACES + v, &vr);
     }
 }
 
@@ -462,6 +468,7 @@ static void start(ed_phigs *p, const ed_pbatch *pb)
     double nz, fz;
 
     p->among = ed_gv_range(p->cam, pb, &nz, &fz);
+    p->nz = nz;
     set_views(p, nz, fz);
     pset_view_ind(V_FACES);
     pset_hlhsr_id(0);
@@ -528,8 +535,19 @@ static void send_poly(ed_phigs *ph, const ed_pbatch *pb, int p, int k0,
     Pfacet fd;
     Pcolrv fv;
     Pvertex3_set vs;
+    const ed_pbatch *cut;
     int nl = pb->nloop[p], l, i, cnt, at = 0, nidx = 0, cv;
 
+    if (ph->among) {
+        cut = ed_gv_cut(ph->cut, ph->cam, ph->nz, pb, p, k0, off0, smooth);
+        if (cut == NULL)
+            return;
+        if (cut != pb) {
+            pb = cut;
+            k0 = off0 = 0;
+            nl = pb->nloop[0];
+        }
+    }
     for (l = 0; l < nl; l++)
         nidx += pb->llen[k0 + l];
     grow(ph, nidx, nl, smooth);
@@ -676,7 +694,7 @@ int ed_ph_lines(ed_phigs *ph, const ed_lbatch *lb, int (*poll)(void *),
         start(ph, NULL);
     if (ph->state != DRAWING)
         return 1;
-    pset_view_ind(V_LINES);
+    pset_view_ind(V_FACES + ed_gv_level(lb->color));
     memset(&g, 0, sizeof g);
     g.colr_type = PMODEL_RGB;
     rgbf(ed_sw_rgb(lb->color), &g.colr_value.colr_rep.rgb);

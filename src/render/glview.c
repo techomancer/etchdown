@@ -38,6 +38,33 @@ static int zrange(const ed_camera *c, const ed_v3 *v, int n, double *z0,
     return have;
 }
 
+/* Perspective: a depth in front of all that shows of the faces that go
+   past the eye, at most z.  Where such a face comes nearest in the view
+   is at none of its corners.  But its plane passes the eye at some
+   distance, and no point of the view at depth 1 is farther from the eye
+   than one in a corner of the window. */
+static double passing(const ed_camera *c, const ed_pbatch *pb, double z)
+{
+    double x = 0.5 * c->w / c->focal, y = 0.5 * c->h / c->focal;
+    double r = sqrt(1.0 + x * x + y * y), h, wp[4], pl[4];
+    int p, i, n, k = 0, off = 0, past;
+
+    for (p = 0; p < pb->np; p++) {
+        past = 0;
+        n = pb->llen[k];                /* (the holes are inside it) */
+        for (i = 0; i < n && !past; i++)
+            past = depth_of(c, pb->v[pb->idx[off + i]]) < c->near_d;
+        if (past && ed_gv_plane(c, pb, p, k, off, wp, pl)) {
+            h = fabs(pl[3]) / r;
+            if (h < z)
+                z = h;
+        }
+        for (i = 0; i < pb->nloop[p]; i++)
+            off += pb->llen[k++];
+    }
+    return z;
+}
+
 static void projection(const ed_camera *c, double nz, double fz,
                        double p[4][4])
 {
@@ -108,7 +135,11 @@ int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
         *nz = z0 - 10.0 * r;
         *fz = z1 + 10.0 * r;
     } else {
-        *nz = have ? 0.5 * z0 : c->near_d;
+        if (!have)
+            z0 = among ? c->dist : 0.0;
+        if (among)
+            z0 = passing(c, pb, z0);
+        *nz = 0.5 * z0;
         if (*nz < c->near_d)
             *nz = c->near_d;
         *fz = 0.0;
@@ -152,6 +183,150 @@ int ed_gv_plane(const ed_camera *c, const ed_pbatch *pb, int p, int k0,
 static double comp(const ed_v3 *v, int k)
 {
     return k == 0 ? v->x : k == 1 ? v->y : v->z;
+}
+
+int ed_gv_level(int color)
+{
+    switch (color) {
+    case ED_COL_BED:
+    case ED_COL_BEDGRID:
+        return 1;
+    case ED_COL_RED:
+    case ED_COL_GREEN:
+    case ED_COL_BLUE:
+        return 2;
+    }
+    return ED_GV_LEVELS;
+}
+
+/* ---- faces that go past the eye ------------------------------------ */
+
+struct ed_gvcut {
+    ed_pbatch b;                /* one polygon */
+    ed_v3    *v;
+    double   *vn;
+    int      *idx;              /* 0, 1, 2 ... */
+    int       cap;              /* of the three */
+    int      *llen;
+    int       capl;
+    int       nloop;
+};
+
+ed_gvcut *ed_gv_cut_create(void)
+{
+    return (ed_gvcut *)ed_calloc(1, sizeof(ed_gvcut));
+}
+
+void ed_gv_cut_free(ed_gvcut *g)
+{
+    if (g == NULL)
+        return;
+    ed_free(g->v);
+    ed_free(g->vn);
+    ed_free(g->idx);
+    ed_free(g->llen);
+    ed_free(g);
+}
+
+/* room for a polygon of n corners and nl loops, cut */
+static void cut_room(ed_gvcut *g, int n, int nl)
+{
+    int i;
+
+    if (2 * n > g->cap) {
+        g->cap = 3 * n + 32;
+        ed_free(g->v);
+        ed_free(g->vn);
+        ed_free(g->idx);
+        g->v = (ed_v3 *)ed_malloc((size_t)g->cap * sizeof *g->v);
+        g->vn = (double *)ed_malloc((size_t)g->cap * 3 * sizeof *g->vn);
+        g->idx = (int *)ed_malloc((size_t)g->cap * sizeof *g->idx);
+        for (i = 0; i < g->cap; i++)
+            g->idx[i] = i;
+    }
+    if (nl > g->capl) {
+        g->capl = nl + 8;
+        ed_free(g->llen);
+        g->llen = (int *)ed_malloc((size_t)g->capl * sizeof *g->llen);
+    }
+}
+
+/* what loop idx[0..n-1] has at depth z or more, from corner m on:
+   returns the number of corners */
+static int cut_loop(ed_gvcut *g, const ed_camera *c, double z,
+                    const ed_pbatch *pb, int off, int n, int normals,
+                    int m)
+{
+    const int *idx = pb->idx + off;
+    const double *na, *nb;
+    ed_v3 a, b;
+    double za, zb, t;
+    int i, j, k, m0 = m;
+
+    a = pb->v[idx[0]];
+    za = depth_of(c, a) - z;
+    for (i = 0; i < n; i++, a = b, za = zb) {
+        j = i + 1 < n ? i + 1 : 0;
+        b = pb->v[idx[j]];
+        zb = depth_of(c, b) - z;
+        na = normals ? pb->vn + 3 * (off + i) : NULL;
+        nb = normals ? pb->vn + 3 * (off + j) : NULL;
+        if (za >= 0.0) {
+            g->v[m] = a;
+            for (k = 0; k < 3 && normals; k++)
+                g->vn[3 * m + k] = na[k];
+            m++;
+        }
+        if ((za >= 0.0 && zb < 0.0) || (za < 0.0 && zb >= 0.0)) {
+            t = za / (za - zb);
+            g->v[m] = ed_v3_add(a, ed_v3_scale(ed_v3_sub(b, a), t));
+            for (k = 0; k < 3 && normals; k++)
+                g->vn[3 * m + k] = na[k] + t * (nb[k] - na[k]);
+            m++;
+        }
+    }
+    return m - m0;
+}
+
+const ed_pbatch *ed_gv_cut(ed_gvcut *g, const ed_camera *c, double nz,
+                           const ed_pbatch *pb, int p, int k0, int off0,
+                           int normals)
+{
+    int nl = pb->nloop[p], l, i, n = 0, off = off0, m = 0, cnt, past = 0;
+
+    if (c->ortho)
+        return pb;
+    for (l = 0; l < nl; l++)
+        n += pb->llen[k0 + l];
+    for (i = 0; i < n && !past; i++)
+        past = depth_of(c, pb->v[pb->idx[off0 + i]]) < 1.01 * nz;
+    if (!past)
+        return pb;
+    normals = normals && pb->vn != NULL;
+    cut_room(g, n, nl);
+    g->nloop = 0;
+    for (l = 0; l < nl; l++) {
+        n = pb->llen[k0 + l];
+        /* (the holes a little farther off, so that they stay inside) */
+        cnt = cut_loop(g, c, (l == 0 ? 1.01 : 1.02) * nz, pb, off, n,
+                       normals, m);
+        off += n;
+        if (cnt >= 3) {
+            g->llen[g->nloop++] = cnt;
+            m += cnt;
+        } else if (l == 0) {
+            return NULL;
+        }
+    }
+    memset(&g->b, 0, sizeof g->b);
+    g->b.v = g->v;
+    g->b.nv = m;
+    g->b.idx = g->idx;
+    g->b.llen = g->llen;
+    g->b.nloop = &g->nloop;
+    g->b.np = 1;
+    g->b.vn = normals ? g->vn : NULL;
+    return &g->b;
 }
 
 int ed_gv_convex(const ed_v3 *vv, const int *idx, int n, const double *wp)

@@ -70,6 +70,45 @@ static double meets(const ed_v3 *v, const int *idx, const int *llen, int nl,
     return in ? t : NOWHERE;
 }
 
+/* Faces cut off in front of the eye (ed_gv_cut()): does the ray from o
+   along d meet the rest of each just where it met the whole one, from
+   depth 2 nz on?  Returns the number of faces where it does not. */
+static int cut_faces(const ed_camera *c, const ed_pbatch *pb, ed_gvcut *g,
+                     double nz, ed_v3 o, ed_v3 d, double tol, int *ncut)
+{
+    const ed_pbatch *q;
+    double z, zc, dz = ed_v3_dot(d, c->fwd);
+    int f, l, i, n, k = 0, off = 0, bad = 0;
+
+    for (f = 0; f < pb->np; f++) {
+        q = ed_gv_cut(g, c, nz, pb, f, k, off, 0);
+        if (q != pb) {
+            z = meets(pb->v, pb->idx + off, pb->llen + k, pb->nloop[f],
+                      pb->pl + 4 * f, o, d, tol);
+            zc = NOWHERE;
+            if (q != NULL) {
+                zc = meets(q->v, q->idx, q->llen, q->nloop[0],
+                           pb->pl + 4 * f, o, d, tol);
+                for (l = 0, n = 0; l < q->nloop[0]; l++)
+                    n += q->llen[l];
+                for (i = 0; i < n; i++)
+                    bad += ed_v3_dot(ed_v3_sub(q->v[i], c->eye), c->fwd) <
+                           nz;
+                bad += n != q->nv;
+            }
+            *ncut += 1;
+            if (z != BORDER && zc != BORDER) {
+                z = z * dz < 2.0 * nz ? NOWHERE : z;
+                zc = zc * dz < 2.0 * nz ? NOWHERE : zc;
+                bad += fabs(z - zc) > 1e-6 * fabs(z);
+            }
+        }
+        for (l = 0; l < pb->nloop[f]; l++)
+            off += pb->llen[k++];
+    }
+    return bad;
+}
+
 typedef struct {
     const ed_camera *c;
     const ed_pbatch *pb;
@@ -230,7 +269,8 @@ static void views(const char *name, int n)
     ed_v3 lo, hi, o, d;
     double best, nz, fz, z, sx, sy, u;
     int k, i, j, r, near_f, last, place, bad = 0, lbad = 0, part = 0;
-    int at, pts = 0, pieces;
+    int at, pts = 0, pieces, cut = 0, ncut = 0, cbad = 0, under, nearer;
+    ed_gvcut *g = ed_gv_cut_create();
 
     ed_md_init(&m);
     ed_ms_init(&ms);
@@ -291,11 +331,15 @@ static void views(const char *name, int n)
         part += !whole(w.t, 4);
         for (i = 0; i < 40; i++) {
             ed_cam_ray(&c, rnd(0.0, W), rnd(0.0, H), &o, &d);
+            if (w.among && i < 10)
+                cbad += cut_faces(&c, &pb, g, nz, o, d, w.tol, &ncut);
             if (!look(&w, o, d, c.ortho ? -1e30 : c.near_d, &near_f, &best,
                       &last, &place))
                 continue;
             pts++;
             bad += last != near_f;
+            /* not in front of the backends' near plane */
+            cut += near_f >= 0 && best * ed_v3_dot(d, c.fwd) < nz - 1e-9;
         }
         for (i = 0; i < 12; i++) {
             j = i % 3;
@@ -315,16 +359,23 @@ static void views(const char *name, int n)
                       &last, &place) || fabs(best - z) < 0.01 + 1e-3 * z)
                 continue;
             at = line_at(w.t, j, u);
-            lbad += at < 0 || (at > place) != (z < best);
+            under = at > place;
+            nearer = z < best;
+            if (at < 0 || under != nearer)
+                lbad++;
         }
     }
     ED_CHECK(bad == 0);
     ED_CHECK(lbad == 0);
     ED_CHECK(part == 0);
-    if (bad || lbad || part || getenv("ETCHDOWN_TRACE") != NULL)
+    ED_CHECK(cut == 0);
+    ED_CHECK(cbad == 0);
+    if (bad || lbad || part || cbad || getenv("ETCHDOWN_TRACE") != NULL)
         printf("bsp: %s, %d faces, %d pieces: %d of %d points, %d of lines "
-               "wrong; %d faults in pieces\n", name, ms.allf.np,
-               w.t->npc, bad, pts, lbad, part);
+               "wrong; %d faults in pieces; %d of %d cut faces wrong\n",
+               name, ms.allf.np, w.t->npc, bad, pts, lbad, part, cbad,
+               ncut);
+    ed_gv_cut_free(g);
     ed_bsp_free(w.t);
     ed_ms_free(&ms);
     ed_md_free(&m);

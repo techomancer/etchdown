@@ -732,8 +732,9 @@ static void off_border(const ed_pface *d, cutline *c, const double *q,
 {
     const double *a = c->a, *u = c->d;
     double uu = u[0] * u[0] + u[1] * u[1], len = sqrt(uu), b = BORDER * len;
-    double v0 = 0.0, v1 = 1.0, t0, t1, lo, hi, tol;
+    double v0 = 0.0, v1 = 1.0, t0, t1, lo, hi, tol, e;
     double slack = fabs(d->g[0]) + fabs(d->g[1]);
+    int i;
 
     if ((s > b && w > b) || (s < -b && w < -b))
         return;
@@ -752,9 +753,14 @@ static void off_border(const ed_pface *d, cutline *c, const double *q,
     hi = ED_MAX(t0, t1);
     if (hi < 0.0 || lo > 1.0)
         return;
-    if (before_d(d, c, lo, &tol) > slack + tol &&
-        before_d(d, c, hi, &tol) > slack + tol &&
-        before_d(d, c, 0.5 * (lo + hi), &tol) > slack + tol)
+    /* (each call sets tol: not in one expression with its use) */
+    for (i = 0; i < 3; i++) {
+        e = before_d(d, c, i == 0 ? lo : i == 1 ? hi : 0.5 * (lo + hi),
+                     &tol);
+        if (e <= slack + tol)
+            break;
+    }
+    if (i == 3)
         return;
     hide(c, ED_MAX(lo - BORDER / len, 0.0), ED_MIN(hi + BORDER / len, 1.0));
 }
@@ -803,8 +809,10 @@ static void cut_by(const ed_painter *p, const ed_pface *d, cutline *c,
         hi = ED_MIN(t[i + 1], 1.0);
         if (hi <= lo)
             continue;
-        e0 = before_d(d, c, lo, &tol) + tol;
-        e1 = before_d(d, c, hi, &tol) + tol;
+        e0 = before_d(d, c, lo, &tol);
+        e0 += tol;
+        e1 = before_d(d, c, hi, &tol);
+        e1 += tol;
         if (e0 < 0.0 && e1 < 0.0)
             hide(c, lo, hi);
         else if (e0 < 0.0)

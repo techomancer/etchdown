@@ -1088,7 +1088,7 @@ static int list_edges(ed_ogl *g, const ed_lbatch *lb)
 int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                 void *arg)
 {
-    int n, at;
+    int n, at, stop = 0;
 
     if (lb->ne <= 0)
         return 1;
@@ -1096,6 +1096,9 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
         start(g, NULL);
     if (g->state != DRAWING)
         return 1;
+    /* no depth written: of lines in one place (an edge on a line of the
+       grid) the last one wins */
+    glDepthMask(GL_FALSE);
     color(ed_sw_rgb(lb->color));
     if (lb->dash == ED_DASH_SOLID) {
         glDisable(GL_LINE_STIPPLE);
@@ -1105,20 +1108,15 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
         glEnable(GL_LINE_STIPPLE);
     }
     glLineWidth(lb->width > 1 ? (GLfloat)lb->width : 1.0f);
-    if (list_edges(g, lb)) {
-        glDisable(GL_LINE_STIPPLE);
-        return 1;
-    }
-    for (at = 0; at < lb->ne; at += n) {
+    at = list_edges(g, lb) ? lb->ne : 0;
+    for (; at < lb->ne && !stop; at += n) {
         n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
         send_edges(lb, at, n);
-        if (poll != NULL && poll(arg)) {
-            glDisable(GL_LINE_STIPPLE);
-            return 0;
-        }
+        stop = poll != NULL && poll(arg);
     }
     glDisable(GL_LINE_STIPPLE);
-    return 1;
+    glDepthMask(GL_TRUE);
+    return !stop;
 }
 
 /* ---- the picture --------------------------------------------------- */

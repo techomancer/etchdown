@@ -1007,7 +1007,7 @@ static int list_edges(ed_ogl *g, const ed_lbatch *lb)
 int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                 void *arg)
 {
-    int n, at;
+    int n, at, stop = 0;
 
     if (lb->ne <= 0)
         return 1;
@@ -1016,27 +1016,23 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
     if (g->state != DRAWING)
         return 1;
     lsetdepth(g->zmin, g->zmax - g->zoff);
+    /* no depth written: of lines in one place (an edge on a line of the
+       grid) the last one wins */
+    zwritemask(0);
     cpack(abgr(ed_sw_rgb(lb->color)));
     setlinestyle(lb->dash == ED_DASH_SOLID ? 0
                  : lb->dash == ED_DASH_DOT ? LS_DOT : LS_DASH);
     linewidth((short)(lb->width > 1 ? lb->width : 1));
-    if (list_edges(g, lb)) {
-        setlinestyle(0);
-        linewidth(1);
-        return 1;
-    }
-    for (at = 0; at < lb->ne; at += n) {
+    at = list_edges(g, lb) ? lb->ne : 0;
+    for (; at < lb->ne && !stop; at += n) {
         n = lb->ne - at < CHUNK ? lb->ne - at : CHUNK;
         send_edges(lb, at, n);
-        if (poll != NULL && poll(arg)) {
-            setlinestyle(0);
-            linewidth(1);
-            return 0;
-        }
+        stop = poll != NULL && poll(arg);
     }
     setlinestyle(0);
     linewidth(1);
-    return 1;
+    zwritemask(0xFFFFFFFFUL);
+    return !stop;
 }
 
 /* ---- the picture --------------------------------------------------- */

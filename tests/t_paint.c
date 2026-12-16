@@ -152,7 +152,8 @@ static void views(const char *name, int n, int bad_ok)
         ed_pt_edges(p, &s.b[i]);
         for (i = 0, seen = 1; i <= ed_pt_count(p); i++)
             for (e = ed_pt_edge1(p, i); e >= 0; e = ed_pt_next(p, e))
-                seen &= e < ms.mesh.ne && !mark[e]++;
+                if (e >= ms.mesh.ne || mark[e]++)
+                    seen = 0;
         ED_CHECK(seen);
         /* a line under the edges, along one of them: nothing shows */
         for (i = 0; i < ed_pt_count(p); i++)

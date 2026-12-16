@@ -1,7 +1,8 @@
 /*
- * glview.h - what the two GL backends share: r_ogl.c (OpenGL) and
- * r_igl.c (IRIS GL).  The view matrix, the depth range of a frame, the
- * faces' planes and corner colors.  No GL and no X here.
+ * glview.h - what the 3D library backends share: r_ogl.c (OpenGL),
+ * r_igl.c (IRIS GL), r_pex.c and r_phigs.c.  The view matrix, the depth
+ * range of a frame, the faces' planes and corner colors, faces that go
+ * past the eye.  No GL and no X here.
  */
 #ifndef ED_GLVIEW_H
 #define ED_GLVIEW_H
@@ -23,8 +24,9 @@ void ed_gv_split(const ed_camera *c, double nz, double fz, double p[16],
                  double v[16]);
 
 /* The depths for a frame whose first faces are pb (NULL: none), for
-   ed_gv_matrix().  Returns 1 if the eye is among the faces: then no
-   face is culled. */
+   ed_gv_matrix(): nothing that shows of them is nearer than nz (but for
+   what is nearer than the camera's near plane).  Returns 1 if the eye is
+   among the faces: then no face is culled. */
 int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
                 double *fz);
 
@@ -33,6 +35,28 @@ int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
    has it).  0: no area. */
 int ed_gv_plane(const ed_camera *c, const ed_pbatch *pb, int p, int k0,
                 int off0, double wp[4], double pl[4]);
+
+/* How much of the way to the edges' depth (nearer than their faces) a
+   batch of lines of this color lies: an edge on a line of the bed or
+   the grid, or on an axis, must win.  For the libraries that always
+   write the depth of lines: levels 1 .. ED_GV_LEVELS, the last one for
+   the edges, in equal steps. */
+#define ED_GV_LEVELS 3
+int ed_gv_level(int color);
+
+/* A face that goes past the eye, cut off in front of it: HP's PEX and
+   PHIGS drop the triangles of a face that have a corner behind the eye.
+   Returns pb if no corner of polygon p (first loop k0, first index
+   off0) is nearer than 1.01 nz, else a batch of one polygon: what is
+   left of p, good until the next call.  NULL: nothing is left.
+   normals: its corners' normals too (pb->vn).  nz: from
+   ed_gv_range(). */
+typedef struct ed_gvcut ed_gvcut;
+ed_gvcut *ed_gv_cut_create(void);
+void ed_gv_cut_free(ed_gvcut *g);
+const ed_pbatch *ed_gv_cut(ed_gvcut *g, const ed_camera *c, double nz,
+                           const ed_pbatch *pb, int p, int k0, int off0,
+                           int normals);
 
 /* 1: the single loop idx[0..n-1] of v[], normal wp, is convex. */
 int ed_gv_convex(const ed_v3 *v, const int *idx, int n, const double *wp);
