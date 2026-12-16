@@ -18,15 +18,17 @@ static double depth_of(const ed_camera *c, ed_v3 v)
 
 /* the depths of the points in front of the eye: 0 if there are none */
 static int zrange(const ed_camera *c, const ed_v3 *v, int n, double *z0,
-                  double *z1, int have)
+                  double *z1, int have, int *behind)
 {
     double z;
     int i;
 
     for (i = 0; i < n; i++) {
         z = depth_of(c, v[i]);
-        if (!c->ortho && z < c->near_d)
+        if (!c->ortho && z < c->near_d) {
+            *behind = 1;
             continue;
+        }
         if (!have || z < *z0)
             *z0 = z;
         if (!have || z > *z1)
@@ -89,11 +91,12 @@ int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
                 double *fz)
 {
     double z0 = 0.0, z1 = 0.0, r;
-    int have = 0, among = 0;
+    int have = 0, among = 0, x;
 
     if (pb != NULL) {
-        have = zrange(c, pb->v, pb->nv, &z0, &z1, 0);
-        have = zrange(c, pb->xv, pb->nxv, &z0, &z1, have);
+        have = zrange(c, pb->v, pb->nv, &z0, &z1, 0, &among);
+        have = zrange(c, pb->xv, pb->nxv, &z0, &z1, have, &x);
+        among = among && pb->np > 0;
     }
     if (c->ortho) {
         if (!have) {
@@ -105,8 +108,6 @@ int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
         *nz = z0 - 10.0 * r;
         *fz = z1 + 10.0 * r;
     } else {
-        among = pb != NULL && pb->np > 0 && have &&
-                z0 < c->near_d * 1.001;
         *nz = have ? 0.5 * z0 : c->near_d;
         if (*nz < c->near_d)
             *nz = c->near_d;

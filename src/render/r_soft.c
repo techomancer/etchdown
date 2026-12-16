@@ -51,6 +51,9 @@
 #include <math.h>
 #include "port/ed_port.h"
 #include "render/r_soft.h"
+#include "render/bsp.h"
+#include "render/glview.h"
+#include "render/scene.h"
 #include "render/tiles.h"
 
 #define PGUARD 2000.0
@@ -68,6 +71,8 @@
 #define ZLIM   1879048192.0     /* no depth is above this (7 * 2^28) */
 #define ZSTEEP 67108864.0       /* a face steeper than this a pixel is
                                    nearly edge on: fill_poly() */
+#define TREEMS 10.0             /* work on the tree of a new model, for a
+                                   frame */
 #define NPAINT 64               /* paints kept (a power of two) */
 
 static const unsigned long rgb_of[ED_NCOL] = {
@@ -89,7 +94,10 @@ static const double light[3] = { -0.35, 0.55, -0.76 };
 typedef struct {
     unsigned long rgb;
     int           used;
+    int           even;         /* all of p[] are the same */
     ed_paint      pt;
+    ed_u32        w[16];        /* the same for whole words: for each row
+                                   4, which repeat along it */
 } pslot;
 
 #define RAMP  64                /* light levels of a smooth face */
@@ -130,12 +138,17 @@ struct two {
     int           n;
     struct side   a, b;
     int           y, y1, k;         /* rows; the column z and l are for */
+    double        x0, x1;           /* its box, also when nothing shows: */
+    int           r0, r1;           /* ... its rows r0 .. r1 - 1 */
     ed_u32        z, dzx, dzy;      /* depth, and its steps */
     ed_u32        l, dlx, dly;      /* smooth: light level, 16.16 */
 };
 
 typedef struct {
     ed_backend       b;
+    ed_u32           head[4], tail[4];  /* masks of a word of 4 pixels of a
+                                           byte: from pixel i on; before
+                                           pixel i */
     int              w, h, bpp, stride;
     unsigned char   *own;               /* our memory for the model layer */
     unsigned char   *mod, *out, *cur;   /* cur: the layer drawn into */
@@ -201,14 +214,45 @@ typedef struct {
     int              nxv;               /* ... the banana in it */
     int              zwide;             /* leave room around the range: an
                                            edit has just outgrown it */
+
+    /* quick frames: painted far ones first, without depths */
+    ed_bsp          *bsp;
+    int              quick;             /* the next frame is one; */
+    int              q;                 /* this is, and waits for paint() */
+    const ed_pbatch *qpb, *qsel;        /* its faces, the selected ones */
+    ed_lbatch        ql[ED_SCN_MAXB];   /* ... and lines */
+    int              nql;
+    const pslot     *qslot;             /* the face's, for fill_poly(6) */
+    pslot            qpen;              /* the model's edges' */
+    unsigned long    penkey;
+    int              penmesh;           /* there were edges */
+    unsigned char   *pen;               /* per side of the faces (bsp.h):
+                                           ... 0: no line, 1: an edge, */
+    int              cappen;            /* ... 2 ..: a line of ql[0 ..] */
+    int             *was, nwas, capwas; /* ... which are not edges, and
+                                           what they were */
+    int             *loose;             /* edges that are no side */
+    int              nloose, caploose;
+    ed_bline        *qb;                /* the lines for the tree; */
+    int             *qof;               /* ... the batch of each */
+    int              nqb, capqb;
+    unsigned char   *qs;                /* per polygon: is it selected */
+    int              capqs;
+    unsigned long   *vst, vnow;         /* per vertex: the frame it was
+                                           last worked out for */
+    int              capvst;
 } soft;
+
+static void paint_all(soft *s);
 
 /* ---- pixels -------------------------------------------------------- */
 
-static const ed_paint *paint(soft *s, unsigned long rgb)
+static const pslot *slot(soft *s, unsigned long rgb)
 {
     pslot *e = &s->pc[(rgb ^ (rgb >> 7) ^ (rgb >> 15)) & (NPAINT - 1)];
-    int i;
+    unsigned char *c;
+    ed_u16 *h;
+    int i, k;
 
     if (!e->used || e->rgb != rgb) {
         if (s->mkpaint != NULL)
@@ -216,10 +260,58 @@ static const ed_paint *paint(soft *s, unsigned long rgb)
         else
             for (i = 0; i < 16; i++)
                 e->pt.p[i] = (ed_u32)rgb;
+        e->even = 1;
+        for (i = 0; i < 16; i++) {
+            e->even &= e->pt.p[i] == e->pt.p[0];
+            c = (unsigned char *)(void *)&e->w[i];
+            h = (ed_u16 *)(void *)&e->w[i];
+            if (s->bpp == 1)
+                for (k = 0; k < 4; k++)
+                    c[k] = (unsigned char)e->pt.p[(i & ~3) | k];
+            else if (s->bpp == 2)
+                for (k = 0; k < 2; k++)
+                    h[k] = (ed_u16)e->pt.p[(i & ~3) | ((2 * i + k) & 3)];
+            else
+                e->w[i] = e->pt.p[i];
+        }
         e->rgb = rgb;
         e->used = 1;
     }
-    return &e->pt;
+    return e;
+}
+
+static const ed_paint *paint(soft *s, unsigned long rgb)
+{
+    return &slot(s, rgb)->pt;
+}
+
+/* Words o .. end - 1 of a row, o the first of 4: w again and again. */
+static void fill_words(ed_u32 *o, const ed_u32 *end, const ed_u32 *w)
+{
+    ed_u32 a = w[0], b = w[1], c = w[2], d = w[3];
+
+    for (; end - o >= 8; o += 8) {
+        o[0] = a;
+        o[1] = b;
+        o[2] = c;
+        o[3] = d;
+        o[4] = a;
+        o[5] = b;
+        o[6] = c;
+        o[7] = d;
+    }
+    for (; end - o >= 4; o += 4) {
+        o[0] = a;
+        o[1] = b;
+        o[2] = c;
+        o[3] = d;
+    }
+    if (o < end)
+        *o++ = a;
+    if (o < end)
+        *o++ = b;
+    if (o < end)
+        *o = c;
 }
 
 static void store(const soft *s, unsigned char *q, ed_u32 v)
@@ -253,40 +345,49 @@ static void put(soft *s, int x, int y, const ed_paint *pt)
           pt->p[((y & 3) << 2) | (x & 3)]);
 }
 
+/* Pixels x0 .. x1 - 1 of row y, which starts at row; x1 > x0. */
+static void span_fill(const soft *s, unsigned char *row, int y, int x0,
+                      int x1, const pslot *e)
+{
+    const ed_u32 *pr = e->pt.p + ((y & 3) << 2);
+    unsigned char *d = row + (long)x0 * s->bpp;
+    int n;
+
+    if ((s->stride & 3) == 0) {
+        for (; (x0 & 3) && x0 < x1; x0++, d += s->bpp)
+            store(s, d, pr[x0 & 3]);
+        n = ((x1 - x0) >> 2) * s->bpp;  /* words; 4 pixels start at w */
+        if (n > 0) {
+            fill_words((ed_u32 *)(void *)d, (ed_u32 *)(void *)d + n,
+                       e->w + ((y & 3) << 2));
+            d += 4 * (long)n;
+            x0 += (x1 - x0) & ~3;
+        }
+    }
+    for (; x0 < x1; x0++, d += s->bpp)
+        store(s, d, pr[x0 & 3]);
+}
+
 /* pixels x0 .. x1 - 1 of row y of layer base */
 static void row_fill(soft *s, unsigned char *base, int y, int x0, int x1,
-                     const ed_paint *pt)
+                     const pslot *e)
 {
-    const ed_u32 *pr = pt->p + ((y & 3) << 2);
-    unsigned char *d;
-    int n, x, m, done;
-
     if (x0 < 0)
         x0 = 0;
     if (x1 > s->w)
         x1 = s->w;
-    n = x1 - x0;
-    if (n <= 0 || y < 0 || y >= s->h)
-        return;
-    d = base + (long)y * s->stride + (long)x0 * s->bpp;
-    m = n < 4 ? n : 4;
-    for (x = 0; x < m; x++)
-        store(s, d + (long)x * s->bpp, pr[(x0 + x) & 3]);
-    /* the pattern repeats every 4 pixels: doubling copies */
-    for (done = m; done < n; done += m) {
-        m = done < n - done ? done : n - done;
-        memcpy(d + (long)done * s->bpp, d, (size_t)m * s->bpp);
-    }
+    if (x0 < x1 && y >= 0 && y < s->h)
+        span_fill(s, base + (long)y * s->stride, y, x0, x1, e);
 }
 
 static void rect_fill(soft *s, int x0, int y0, int x1, int y1,
                       unsigned long rgb)
 {
-    const ed_paint *pt = paint(s, rgb);
+    const pslot *e = slot(s, rgb);
     int y;
 
     for (y = y0; y < y1; y++)
-        row_fill(s, s->cur, y, x0, x1, pt);
+        row_fill(s, s->cur, y, x0, x1, e);
 }
 
 /* dash on-off lengths, as r_xwire.c */
@@ -534,7 +635,7 @@ static void begin_part(soft *s)
     int y, ty, tx;
 
     for (y = s->cy0; y < s->cy1; y++) {
-        row_fill(s, s->mod, y, s->cx0, s->cx1, paint(s, s->bgrow[y]));
+        row_fill(s, s->mod, y, s->cx0, s->cx1, slot(s, s->bgrow[y]));
         memset(s->zb + (long)y * s->w + s->cx0, 0,
                (size_t)(s->cx1 - s->cx0) * sizeof(ed_i32));
     }
@@ -554,6 +655,10 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     s->lback = 0;
     s->zready = 0;
     s->nfo = 0;
+    s->q = s->quick;
+    s->quick = 0;
+    s->qpb = s->qsel = NULL;
+    s->nql = 0;
     if (s->part == 2) {                 /* part() was just called */
         s->part = 1;
         begin_part(s);
@@ -584,7 +689,7 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
 
     if (!depth || s->fresh) {           /* everything */
         for (y = 0; y < s->h; y++) {
-            row_fill(s, s->mod, y, 0, s->w, paint(s, s->bgnew[y]));
+            row_fill(s, s->mod, y, 0, s->w, slot(s, s->bgnew[y]));
             s->bgrow[y] = s->bgnew[y];
         }
         if (depth)
@@ -612,17 +717,17 @@ static void sw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
             }
             x1 = tx << TSHIFT > s->w ? s->w : tx << TSHIFT;
             for (y = ty << TSHIFT; y < y1; y++)
-                row_fill(s, s->mod, y, x0, x1, paint(s, s->bgnew[y]));
+                row_fill(s, s->mod, y, x0, x1, slot(s, s->bgnew[y]));
         }
     }
-    if (++s->zframe >= ZFRAMES)
+    if (!s->q && ++s->zframe >= ZFRAMES)
         clear_depth(s);
     s->zoff = s->zframe * ZFRAME;
     /* rows whose background changed: the horizon moved */
     for (y = 0; y < s->h; y++) {
         if (s->bgnew[y] == s->bgrow[y])
             continue;
-        row_fill(s, s->mod, y, 0, s->w, paint(s, s->bgnew[y]));
+        row_fill(s, s->mod, y, 0, s->w, slot(s, s->bgnew[y]));
         s->bgrow[y] = s->bgnew[y];
         memset(s->tu + (y >> TSHIFT) * s->tw, 1, (size_t)s->tw);
     }
@@ -634,6 +739,8 @@ int ed_sw_damage(ed_backend *b, int *r, int max)
     long i, nt = (long)s->tw * s->th;
     int n;
 
+    if (s->q)
+        paint_all(s);
     /* also the tiles this frame touched (they stay touched: the next
        frame puts them back) */
     for (i = 0; i < nt; i++)
@@ -686,6 +793,20 @@ static ed_i32 zfix(const soft *s, double v)
     return (ed_i32)(v + s->zoff);
 }
 
+/* room for a table of nv vertices */
+static void vgrow(soft *s, int nv)
+{
+    if (nv <= s->capvv)
+        return;
+    s->capvv = nv + nv / 2 + 64;
+    ed_free(s->vv);
+    ed_free(s->vf);
+    ed_free(s->vi);
+    s->vv = (double *)ed_malloc((size_t)s->capvv * 6 * sizeof(double));
+    s->vf = (unsigned char *)ed_malloc((size_t)s->capvv);
+    s->vi = (ed_i32 *)ed_malloc((size_t)s->capvv * 3 * sizeof(ed_i32));
+}
+
 /* All of v worked out once for this frame, however many faces and edges
    use a vertex; the depth range of the picture from it and from the nx
    points x in front of the eye (what a later faces() call draws).
@@ -700,15 +821,7 @@ static int view_all(soft *s, const ed_v3 *v, int nv, const ed_v3 *x,
     double ym = c->h - 1.0;
     int i, among;
 
-    if (nv > s->capvv) {
-        s->capvv = nv + nv / 2 + 64;
-        ed_free(s->vv);
-        ed_free(s->vf);
-        ed_free(s->vi);
-        s->vv = (double *)ed_malloc((size_t)s->capvv * 6 * sizeof(double));
-        s->vf = (unsigned char *)ed_malloc((size_t)s->capvv);
-        s->vi = (ed_i32 *)ed_malloc((size_t)s->capvv * 3 * sizeof(ed_i32));
-    }
+    vgrow(s, nv);
     for (i = 0, q = s->vv; i < nv; i++, q += 6) {
         s->vf[i] = (unsigned char)vcalc(s, v[i], q);
         if (q[2] < zmin)
@@ -1038,6 +1151,19 @@ static void view_plane(const soft *s, const double *wp, double pl[4])
                      wp[2] * c->eye.z);
 }
 
+/* which way the light is, in the world */
+static void world_light(soft *s)
+{
+    const ed_camera *c = s->cam;
+
+    s->lw[0] = light[0] * c->right.x + light[1] * c->up.x +
+               light[2] * c->fwd.x;
+    s->lw[1] = light[0] * c->right.y + light[1] * c->up.y +
+               light[2] * c->fwd.y;
+    s->lw[2] = light[0] * c->right.z + light[1] * c->up.z +
+               light[2] * c->fwd.z;
+}
+
 /* base lit by light_k (AMBIENT .. 1), faded if cls says so */
 static unsigned long lit(unsigned long base, double light_k, int cls)
 {
@@ -1313,7 +1439,7 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
     ed_i32 *zrow;
     unsigned char *prow;
 
-    if (mode != 2) {                    /* the plane in depth steps */
+    if (abc != NULL) {                  /* the plane in depth steps */
         sabc[0] = abc[0] * s->wscale;
         sabc[1] = abc[1] * s->wscale;
         sabc[2] = zsteps(s, abc[2]) + s->zoff;
@@ -1325,7 +1451,7 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
     if (ne == 0)
         return;
     ad = dz < 0 ? -dz : dz;
-    if (mode != 2 && !steep) {
+    if (abc != NULL && !steep) {
         /* as fill_two(): whole steps, modulo 2^32, from pixel (0, 0); an
            edge's own depth is for the faces that are nearly edge on */
         dzy = (ed_u32)ifix(sabc[1] < 0.0 ? sabc[1] - 0.5 : sabc[1] + 0.5,
@@ -1391,7 +1517,9 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
                 zi = ifix((double)zs[i] + (double)df * dz / 65536.0,
                           ZLIM);
             }
-            if (mode == 0) {
+            if (mode == 6) {
+                span_fill(s, prow, yy, kmin, kmax + 1, s->qslot);
+            } else if (mode == 0) {
                 span(s->bpp, zrow, prow, kmin, kmax, zi, dz,
                      pt->p + ((yy & 3) << 2));
             } else if (mode == 5) {
@@ -1434,7 +1562,7 @@ static void fill_poly(soft *s, const int *lo, int nl, const ed_paint *pt,
                 ph = (yy & 3) == 0 ? 0 : 2;
                 k = kmin + ((ph - kmin) & 3);
                 zi += (k - kmin) * dz;
-                zp = zrow != NULL ? zrow + k : NULL;
+                zp = zrow != NULL && mode != 2 ? zrow + k : NULL;
                 for (; k <= kmax; k += 4, zi += 4 * dz) {
                     if (mode == 2 || zi + ZSAME >= *zp)
                         PUT(s, k, yy, pt);
@@ -1659,6 +1787,10 @@ static int face_shape(soft *s, int nl, struct two *f, int *kr)
             }
         }
     }
+    f->x0 = x0;
+    f->x1 = x1;
+    f->r0 = y0;
+    f->r1 = y1;
     if (y0 >= y1 || y1 <= s->cy0 || y0 >= s->cy1 || x1 <= s->cx0 ||
         x0 >= s->cx1)
         return 0;
@@ -1865,13 +1997,17 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
     soft *s = (soft *)b;
     double abc[3], *pl;
     const unsigned long *mr;
-    const ed_camera *c = s->cam;
     const ed_paint *pt;
     struct two f;
     int p, l, k = 0, off = 0, nl, pass, *fo, cls, back, nidx, shape, kr[2];
 
     if (!s->depth || pb == NULL)
         return;
+    if (s->q) {
+        if (s->qpb == NULL)
+            s->qpb = pb;
+        return;
+    }
     if (s->zready) {
         more_faces(s, pb);
         return;
@@ -1894,12 +2030,7 @@ static void sw_faces(ed_backend *b, const ed_pbatch *pb)
        the eye sees (2: not drawn, no area; 3: not drawn, the far side
        of a solid) */
     s->nfo = pb->np;
-    s->lw[0] = light[0] * c->right.x + light[1] * c->up.x +
-               light[2] * c->fwd.x;
-    s->lw[1] = light[0] * c->right.y + light[1] * c->up.y +
-               light[2] * c->fwd.y;
-    s->lw[2] = light[0] * c->right.z + light[1] * c->up.z +
-               light[2] * c->fwd.z;
+    world_light(s);
     for (p = 0, fo = s->fo, pl = s->fpl; p < pb->np; p++, fo += 3, pl += 4) {
         fo[0] = k;
         fo[1] = off;
@@ -1955,6 +2086,10 @@ static void sw_polys(ed_backend *b, const ed_pbatch *pb)
 
     if (pb == NULL || pb->np <= 0)
         return;
+    if (s->q) {
+        s->qsel = pb;
+        return;
+    }
     for (p = 0; p < pb->np; p++) {
         k0 = k;
         off0 = off;
@@ -2350,6 +2485,11 @@ static int sw_lines(ed_backend *b, const ed_lbatch *lb)
 
     if (lb->ne <= 0)
         return 1;
+    if (s->q) {
+        if (s->nql < ED_SCN_MAXB)
+            s->ql[s->nql++] = *lb;
+        return 1;
+    }
     if (s->depth) {
         if (!s->zready) {               /* no faces: any range */
             view_all(s, NULL, 0, NULL, 0, 0);
@@ -2402,6 +2542,723 @@ static int sw_lines(ed_backend *b, const ed_lbatch *lb)
                  rgb_of[lb->color], lb->dash, lb->width);
     }
     return 1;
+}
+
+/* ---- quick frames --------------------------------------------------- */
+
+/* While the view moves: the faces from the tree in bsp.c, far ones
+   first, each with its edges, so nothing needs a depth.  That is what
+   takes the time on a machine with slow memory. */
+
+/* Vertices idx[0 .. n - 1] of the tree, where this frame has not had
+   them: as view_all(), but for the depth. */
+static void tree_verts(soft *s, const int *idx, int n)
+{
+    const ed_camera *c = s->cam;
+    const ed_v3 *v = s->vsrc;
+    double x, y, z, *q, k;
+    double xm = c->w - 1.0, ym = c->h - 1.0;
+    double ex = c->eye.x, ey = c->eye.y, ez = c->eye.z;
+    int i, fl;
+
+    for (; n > 0; n--) {
+        i = *idx++;
+        if (s->vst[i] == s->vnow)
+            continue;
+        s->vst[i] = s->vnow;
+        q = s->vv + 6 * i;
+        x = v[i].x - ex;
+        y = v[i].y - ey;
+        z = v[i].z - ez;
+        q[0] = x * c->right.x + y * c->right.y + z * c->right.z;
+        q[1] = x * c->up.x + y * c->up.y + z * c->up.z;
+        q[2] = x * c->fwd.x + y * c->fwd.y + z * c->fwd.z;
+        if (c->ortho) {
+            k = c->scale;
+        } else if (q[2] < c->near_d) {
+            s->vf[i] = 0;
+            continue;
+        } else {
+            k = c->focal / q[2];
+        }
+        q[3] = x = c->w * 0.5 + k * q[0];
+        q[4] = y = c->h * 0.5 - k * q[1];
+        fl = VF_FRONT;
+        if (x >= 0.0 && x <= xm && y >= 0.0 && y <= ym) {
+            fl |= VF_NEAR | VF_IN;
+            s->vi[3 * i] = (ed_i32)x;
+            s->vi[3 * i + 1] = (ed_i32)y;
+        } else if (x >= -PGUARD && x <= c->w + PGUARD && y >= -PGUARD &&
+                   y <= c->h + PGUARD) {
+            fl |= VF_NEAR;
+        }
+        s->vf[i] = (unsigned char)fl;
+    }
+}
+
+/* The rows of face f in one paint, over what is there. */
+static void flat_rows(soft *s, struct two *f, const pslot *e)
+{
+    unsigned char *prow = s->cur + (long)f->y * s->stride;
+    ed_u32 *o, *end, w, m;
+    ed_i32 l, r;
+    int y = f->y, k, n, cx0 = s->cx0, cx1 = s->cx1;
+
+    for (;;) {
+        l = f->a.x;
+        r = f->b.x;
+        if (l > r) {
+            l = r;
+            r = f->a.x;
+        }
+        k = (int)((l + 32767) >> 16);
+        n = (int)((r + 32767) >> 16);
+        if (k < cx0)
+            k = cx0;
+        if (n > cx1)
+            n = cx1;
+        if (k >= n) {
+            ;
+        } else if (s->bpp == 1) {
+            /* whole words, and the pixels of a word at both ends */
+            w = e->w[(y & 3) << 2];
+            o = (ed_u32 *)(void *)prow + (k >> 2);
+            end = (ed_u32 *)(void *)prow + (n >> 2);
+            if (o == end) {
+                m = s->head[k & 3] & s->tail[n & 3];
+                *o = (*o & ~m) | (w & m);
+            } else {
+                if (k & 3) {
+                    m = s->head[k & 3];
+                    *o = (*o & ~m) | (w & m);
+                    o++;
+                }
+                for (; end - o >= 8; o += 8)
+                    o[0] = o[1] = o[2] = o[3] = o[4] = o[5] = o[6] = o[7] =
+                        w;
+                while (o < end)
+                    *o++ = w;
+                if (n & 3) {
+                    m = s->tail[n & 3];
+                    *o = (*o & ~m) | (w & m);
+                }
+            }
+        } else {
+            span_fill(s, prow, y, k, n, e);
+        }
+        if (++y > f->y1)
+            return;
+        prow += s->stride;
+        if (y <= f->a.y1)
+            f->a.x += f->a.dx;
+        else if (!side_next(f, &f->a))
+            return;
+        if (y <= f->b.y1)
+            f->b.x += f->b.dx;
+        else if (!side_next(f, &f->b))
+            return;
+    }
+}
+
+/* steps k0 .. k1 of the thin or wide line from pixel (ix, iy) to (ix1,
+   iy1), which are in the view: zrun()'s pixels, without a depth */
+static void run(soft *s, int ix, int iy, int ix1, int iy1, int k0, int k1,
+                const ed_paint *pt, int dash, int width)
+{
+    int adx = ix1 > ix ? ix1 - ix : ix - ix1;
+    int ady = iy1 > iy ? iy1 - iy : iy - iy1;
+    int sx = ix1 > ix ? 1 : -1, sy = iy1 > iy ? 1 : -1, flat = adx >= ady;
+    int maj = flat ? adx : ady, mnr = flat ? ady : adx, bpp = s->bpp;
+    int k, n, e, i, j, r0, r1;
+    long pa, pb;
+    unsigned char *pp;
+    ed_u32 v;
+
+    if (k0 < 0)
+        k0 = 0;
+    if (k1 > maj)
+        k1 = maj;
+    if (k0 > k1)
+        return;
+    n = maj > 0 ? (2 * k0 * mnr + maj) / (2 * maj) : 0;
+    e = k0 * mnr - n * maj;
+    ix += sx * (flat ? k0 : n);
+    iy += sy * (flat ? n : k0);
+    if (width > 1) {
+        r0 = -(width - 1) / 2;
+        r1 = r0 + width;
+        for (k = k0; k <= k1; k++) {
+            if (dash_on(dash, k))
+                for (i = r0; i < r1; i++)
+                    for (j = r0; j < r1; j++)
+                        put(s, ix + i, iy + j, pt);
+            e += mnr;
+            n = 2 * e >= maj && maj > 0;
+            if (n)
+                e -= maj;
+            ix += flat || n ? sx : 0;
+            iy += !flat || n ? sy : 0;
+        }
+        return;
+    }
+    pp = s->cur + (long)iy * s->stride + (long)ix * bpp;
+    pa = flat ? (long)sx * bpp : (long)sy * s->stride;
+    pb = flat ? (long)sy * s->stride : (long)sx * bpp;
+    if (bpp == 1 && dash == ED_DASH_SOLID) {
+        e = 2 * e - maj;
+        maj *= 2;
+        mnr *= 2;
+        for (i = 1; i < 16 && pt->p[i] == pt->p[0]; i++)
+            ;
+        for (k = k1 - k0; i == 16 && k >= 0; k--) {
+            *pp = (unsigned char)pt->p[0];
+            pp += pa;
+            e += mnr;
+            if (e >= 0) {
+                e -= maj;
+                pp += pb;
+            }
+        }
+        for (; k >= 0 && i < 16; k--) {
+            *pp = (unsigned char)pt->p[((iy & 3) << 2) | (ix & 3)];
+            pp += pa;
+            if (flat)
+                ix += sx;
+            else
+                iy += sy;
+            e += mnr;
+            if (e >= 0) {
+                e -= maj;
+                pp += pb;
+                if (flat)
+                    iy += sy;
+                else
+                    ix += sx;
+            }
+        }
+        return;
+    }
+    for (k = k0; k <= k1; k++) {
+        if (dash_on(dash, k)) {
+            v = pt->p[((iy & 3) << 2) | (ix & 3)];
+            if (bpp == 1)
+                *pp = (unsigned char)v;
+            else if (bpp == 2)
+                *(ed_u16 *)(void *)pp = (ed_u16)v;
+            else
+                *(ed_u32 *)(void *)pp = v;
+        }
+        e += mnr;
+        pp += pa;
+        n = 2 * e >= maj && maj > 0;
+        if (n) {
+            e -= maj;
+            pp += pb;
+        }
+        ix += flat || n ? sx : 0;
+        iy += !flat || n ? sy : 0;
+    }
+}
+
+/* a thin solid line between two pixels in the view: run()'s pixels */
+static void thin(soft *s, int ix, int iy, int ix1, int iy1, const pslot *sl)
+{
+    int sx = 1, dx = ix1 - ix, dy = iy1 - iy, maj, mnr, e, k;
+    long sy = s->stride, pa, pb;
+    unsigned char *pp, c;
+
+    if (s->bpp != 1 || !sl->even) {
+        run(s, ix, iy, ix1, iy1, 0, 32767, &sl->pt, ED_DASH_SOLID, 1);
+        return;
+    }
+    pp = s->cur + (long)iy * s->stride + ix;
+    c = (unsigned char)sl->pt.p[0];
+    if (dx < 0) {
+        dx = -dx;
+        sx = -1;
+    }
+    if (dy < 0) {
+        dy = -dy;
+        sy = -sy;
+    }
+    pb = sy + sx;
+    if (dx >= dy) {
+        maj = dx;
+        mnr = dy;
+        pa = sx;
+    } else {
+        maj = dy;
+        mnr = dx;
+        pa = sy;
+    }
+    e = -maj;
+    k = maj;
+    maj += maj;
+    mnr += mnr;
+    *pp = c;
+    for (; k > 0; k--) {
+        e += mnr;
+        if (e >= 0) {
+            e -= maj;
+            pp += pb;
+        } else {
+            pp += pa;
+        }
+        *pp = c;
+    }
+}
+
+/* a point between a and b (view x y z each) on the screen */
+static void on_screen(const ed_camera *c, const double *a, const double *b,
+                      double t, double *o)
+{
+    double k = c->scale;
+
+    if (!c->ortho)
+        k = c->focal / (a[2] + t * (b[2] - a[2]));
+    o[0] = c->w * 0.5 + k * (a[0] + t * (b[0] - a[0]));
+    o[1] = c->h * 0.5 - k * (a[1] + t * (b[1] - a[1]));
+}
+
+/* The part t0 .. t1 of the line from a to b (view x y z each): the
+   pixels that the whole line has there. */
+static void flat_line(soft *s, const double *a, const double *b, double t0,
+                      double t1, const ed_lbatch *lb)
+{
+    const ed_camera *c = s->cam;
+    const ed_paint *pt = paint(s, rgb_of[lb->color]);
+    double e[2], f[2], o[2], t, l0 = 0.0, l1 = 1.0, p, q, dx, dy;
+    double w = s->w - 1.0, h = s->h - 1.0;
+    int i, j, x[2], y[2], maj, k[2], wide = lb->width > 1 ? lb->width : 1;
+
+    if (!c->ortho && (a[2] < c->near_d || b[2] < c->near_d)) {
+        if (a[2] < c->near_d && b[2] < c->near_d)
+            return;
+        t = (c->near_d - a[2]) / (b[2] - a[2]);
+        if (a[2] < c->near_d)
+            l0 = t;
+        else
+            l1 = t;
+        if (t1 <= l0 || t0 >= l1)
+            return;
+    }
+    on_screen(c, a, b, l0, e);
+    on_screen(c, a, b, l1, f);
+    dx = f[0] - e[0];
+    dy = f[1] - e[1];
+    /* t0 and t1 along the line on the screen */
+    for (i = 0; i < 2; i++) {
+        t = i ? t1 : t0;
+        if (t <= l0) {
+            t = 0.0;
+        } else if (t >= l1) {
+            t = 1.0;
+        } else {
+            on_screen(c, a, b, t, o);
+            if (fabs(dx) >= fabs(dy))
+                t = dx != 0.0 ? (o[0] - e[0]) / dx : 0.0;
+            else
+                t = (o[1] - e[1]) / dy;
+        }
+        if (i)
+            t1 = t;
+        else
+            t0 = t;
+    }
+    l0 = 0.0;
+    l1 = 1.0;
+    if (e[0] < 0.0 || e[0] > w || e[1] < 0.0 || e[1] > h || f[0] < 0.0 ||
+        f[0] > w || f[1] < 0.0 || f[1] > h)
+        for (i = 0; i < 4; i++) {
+            p = i == 0 ? -dx : i == 1 ? dx : i == 2 ? -dy : dy;
+            q = i == 0 ? e[0] : i == 1 ? w - e[0] : i == 2 ? e[1] : h - e[1];
+            if (p == 0.0) {
+                if (q < 0.0)
+                    return;
+                continue;
+            }
+            t = q / p;
+            if (p < 0.0)
+                l0 = t > l0 ? t : l0;
+            else
+                l1 = t < l1 ? t : l1;
+        }
+    if (l0 > l1 || t1 < l0 || t0 > l1)
+        return;
+    for (i = 0; i < 2; i++) {
+        t = i ? l1 : l0;
+        x[i] = (int)(e[0] + t * dx);
+        y[i] = (int)(e[1] + t * dy);
+        x[i] = x[i] < 0 ? 0 : x[i] >= s->w ? s->w - 1 : x[i];
+        y[i] = y[i] < 0 ? 0 : y[i] >= s->h ? s->h - 1 : y[i];
+    }
+    i = x[1] > x[0] ? x[1] - x[0] : x[0] - x[1];
+    j = y[1] > y[0] ? y[1] - y[0] : y[0] - y[1];
+    maj = i > j ? i : j;
+    k[0] = t0 <= l0 ? 0 : (int)((t0 - l0) / (l1 - l0) * maj + 0.5);
+    k[1] = t1 >= l1 ? maj : (int)((t1 - l0) / (l1 - l0) * maj + 0.5);
+    run(s, x[0], y[0], x[1], y[1], k[0], k[1], pt, lb->dash, wide);
+    ed_tile_line(s->td, s->w, s->h, x[0], y[0], x[1], y[1], wide);
+}
+
+/* the paint of polygon f, flat */
+static const pslot *face_slot(soft *s, int f, int back)
+{
+    const ed_pbatch *pb = s->qpb;
+    const double *wp = pb->pl + 4 * f;
+    const unsigned long *mr = pb->mrgb != NULL ? pb->mrgb + 2 * f : NULL;
+    int cls = pb->cls != NULL ? pb->cls[f] : 0;
+    double k;
+
+    if (s->style == ED_STYLE_HIDDEN)
+        return slot(s, lit(0xFFFFFFUL, 1.0, cls));
+    k = wp[0] * s->lw[0] + wp[1] * s->lw[1] + wp[2] * s->lw[2];
+    if (back)
+        k = -k;
+    return slot(s, lit(side_base(back, s->style, mr),
+                       AMBIENT + (1.0 - AMBIENT) * (k > 0.0 ? k : 0.0),
+                       cls));
+}
+
+/* Piece p's face.  0: it is not in the view, nor are its edges. */
+static int piece_face(soft *s, const ed_bpiece *p)
+{
+    const ed_bsp *t = s->bsp;
+    const int *idx = t->idx + p->i0;
+    const pslot *e;
+    ed_pbatch tp;
+    struct two f;
+    int l, n, m, nl = 0, at = 0, kr[2], shape, x0, x1, y0, y1;
+
+    tp.v = t->v;
+    if (p->nl > s->caplo) {
+        s->caplo = p->nl + 16;
+        ed_free(s->lo);
+        s->lo = (int *)ed_malloc((size_t)s->caplo * 2 * sizeof(int));
+    }
+    for (l = 0; l < p->nl; l++) {
+        n = t->llen[p->l0 + l];
+        tree_verts(s, idx, n);
+        m = loop_pts(s, &tp, idx, n, at);
+        idx += n;
+        if (m >= 3) {
+            s->lo[2 * nl] = at;
+            s->lo[2 * nl + 1] = m;
+            nl++;
+            at += m;
+        }
+    }
+    if (nl == 0)
+        return 0;
+    shape = face_shape(s, nl, &f, kr);
+    if (f.x1 < 0.0 || f.x0 >= s->w || f.r1 < 0 || f.r0 > s->h)
+        return 0;
+    /* (edges go a pixel beyond the face) */
+    x0 = f.x0 < 1.0 ? 0 : (int)f.x0 - 1;
+    x1 = f.x1 >= s->w - 2.0 ? s->w - 1 : (int)f.x1 + 1;
+    y0 = f.r0 < 1 ? 0 : f.r0 - 1;
+    y1 = f.r1 >= s->h ? s->h - 1 : f.r1;
+    touch(s, x0, y0 < s->h ? y0 : s->h - 1, x1, y1);
+    if (shape == 0)
+        return 1;
+    e = face_slot(s, p->f, t->back[p->f]);
+    if (shape == 2 && (s->stride & 3) == 0) {
+        if (side_next(&f, &f.a) && side_next(&f, &f.b))
+            flat_rows(s, &f, e);
+    } else {
+        s->qslot = e;
+        fill_poly(s, s->lo, nl, &e->pt, NULL, 6);
+    }
+    if (s->qsel != NULL && s->qs[p->f])
+        fill_poly(s, s->lo, nl, paint(s, rgb_of[s->qsel->color]), NULL, 2);
+    return 1;
+}
+
+/* ... and the lines on its sides, but for those that a face painted
+   later has, too. */
+static void piece_edges(soft *s, const ed_bpiece *p, int place,
+                        const ed_lbatch *mesh)
+{
+    const ed_bsp *t = s->bsp;
+    const int *idx = t->idx + p->i0, *sd = t->side + p->i0;
+    const ed_i32 *a, *b;
+    const ed_lbatch *lb;
+    int l, i, j, n, pen, mate;
+
+    for (l = 0; l < p->nl; l++, idx += n, sd += n) {
+        n = t->llen[p->l0 + l];
+        for (i = 0; i < n; i++) {
+            if (sd[i] < 0 || (pen = s->pen[sd[i]]) == 0)
+                continue;
+            mate = t->mate[sd[i]];
+            if (mate >= 0 && mate != p->f && t->first[mate] > place)
+                continue;
+            j = i + 1 < n ? idx[i + 1] : idx[0];
+            lb = pen == 1 ? mesh : &s->ql[pen - 2];
+            if ((s->vf[idx[i]] & s->vf[j] & VF_IN) && lb->width <= 1 &&
+                lb->dash == ED_DASH_SOLID) {
+                a = s->vi + 3 * idx[i];
+                b = s->vi + 3 * j;
+                thin(s, (int)a[0], (int)a[1], (int)b[0], (int)b[1],
+                     pen == 1 ? &s->qpen : slot(s, rgb_of[lb->color]));
+            } else {
+                flat_line(s, s->vv + 6 * idx[i], s->vv + 6 * j, 0.0, 1.0,
+                          lb);
+            }
+        }
+    }
+}
+
+/* A line of batch k between vertices a and b of the model: is it on its
+   faces' sides?  Then they have it, until paint_all() ends. */
+static int on_side(soft *s, int k, int a, int b)
+{
+    const ed_bsp *t = s->bsp;
+    int o = k < 250 ? ed_bsp_side(t, s->qpb, a, b) : -1;
+
+    if (o < 0)
+        return 0;
+    for (; o >= 0; o = t->twin[o]) {
+        if (s->nwas + 2 > s->capwas) {
+            s->capwas = 2 * s->capwas + 256;
+            s->was = (int *)ed_realloc(s->was, (size_t)s->capwas *
+                                       sizeof(int));
+        }
+        s->was[s->nwas++] = o;
+        s->was[s->nwas++] = s->pen[o];
+        s->pen[o] = (unsigned char)(k + 2);
+    }
+    return 1;
+}
+
+/* the model's edges: on a side, or loose */
+static void edge_pens(soft *s, const ed_lbatch *mesh)
+{
+    ed_bsp *t = s->bsp;
+    int e, o;
+
+    if (s->penkey == s->qpb->key && s->penmesh == (mesh != NULL))
+        return;
+    s->penkey = s->qpb->key;
+    s->penmesh = mesh != NULL;
+    ed_bsp_sides(t, s->qpb);
+    if (t->nside > s->cappen || s->pen == NULL) {
+        s->cappen = t->nside + t->nside / 2 + 64;
+        ed_free(s->pen);
+        s->pen = (unsigned char *)ed_malloc((size_t)s->cappen);
+    }
+    memset(s->pen, 0, (size_t)t->nside);
+    s->nloose = 0;
+    for (e = 0; mesh != NULL && e < mesh->ne; e++) {
+        o = ed_bsp_side(t, s->qpb, mesh->e[2 * e], mesh->e[2 * e + 1]);
+        if (o < 0) {
+            if (s->nloose >= s->caploose) {
+                s->caploose = 2 * s->caploose + 64;
+                s->loose = (int *)ed_realloc(s->loose, (size_t)s->caploose *
+                                             sizeof(int));
+            }
+            s->loose[s->nloose++] = e;
+        }
+        for (; o >= 0; o = t->twin[o])
+            s->pen[o] = 1;
+    }
+}
+
+static void tree_line(soft *s, int i, double t0, double t1)
+{
+    double a[3], b[3];
+
+    ed_cam_to_view(s->cam, s->qb[i].a, a);
+    ed_cam_to_view(s->cam, s->qb[i].b, b);
+    flat_line(s, a, b, t0, t1, &s->ql[s->qof[i]]);
+}
+
+static void add_line(soft *s, int k, int e, int over)
+{
+    const ed_lbatch *lb = &s->ql[k];
+
+    if (s->nqb >= s->capqb) {
+        s->capqb = 2 * s->capqb + 128;
+        s->qb = (ed_bline *)ed_realloc(s->qb, (size_t)s->capqb *
+                                       sizeof(ed_bline));
+        s->qof = (int *)ed_realloc(s->qof, (size_t)s->capqb * sizeof(int));
+    }
+    s->qb[s->nqb].a = lb->v[lb->e[2 * e]];
+    s->qb[s->nqb].b = lb->v[lb->e[2 * e + 1]];
+    s->qb[s->nqb].over = over;
+    s->qof[s->nqb++] = k;
+}
+
+/* which polygons of the frame are the selected ones, into qs */
+static void mark_selected(soft *s)
+{
+    const ed_pbatch *a = s->qpb, *b = s->qsel;
+    int p, f, l, k = 0, off = 0, m, o, n;
+
+    if (a->np > s->capqs) {
+        s->capqs = a->np + 64;
+        ed_free(s->qs);
+        s->qs = (unsigned char *)ed_malloc((size_t)s->capqs);
+    }
+    memset(s->qs, 0, (size_t)a->np);
+    for (p = 0; p < b->np; p++) {
+        n = b->llen[k];
+        for (f = 0, m = 0, o = 0; f < a->np; f++) {
+            if (a->llen[m] == n && a->idx[o] == b->idx[off] &&
+                memcmp(a->idx + o, b->idx + off,
+                       (size_t)n * sizeof(int)) == 0)
+                s->qs[f] = 1;
+            for (l = 0; l < a->nloop[f]; l++)
+                o += a->llen[m++];
+        }
+        for (l = 0; l < b->nloop[p]; l++)
+            off += b->llen[k++];
+    }
+}
+
+/* Paint the frame. */
+static void paint_all(soft *s)
+{
+    const ed_pbatch *pb = s->qpb;
+    const ed_camera *c = s->cam;
+    const ed_lbatch *lb, *mesh = NULL;
+    ed_bsp *t = s->bsp;
+    const ed_bitem *it;
+    ed_v3 a, b;
+    double z0, z1;
+    int i, e, k = -1, among, nflat, above, bed;
+
+    s->q = 0;
+    if (pb == NULL)
+        return;
+    for (i = 0; i < s->nql && mesh == NULL; i++)
+        if (s->ql[i].key != 0 && s->ql[i].key == pb->key) {
+            mesh = &s->ql[i];
+            k = i;
+        }
+    if (mesh != NULL)
+        s->qpen = *slot(s, rgb_of[mesh->color]);
+    edge_pens(s, mesh);
+    s->nwas = 0;
+    if (s->qsel != NULL && s->qsel->np > 0 && s->qsel->v == pb->v)
+        mark_selected(s);
+    else
+        s->qsel = NULL;
+    /* lines on the bed's plane, with nothing of the model below it, need
+       no place among the faces: they are beyond all of them or, seen
+       from below, before them */
+    above = c->ortho ? c->fwd.z <= 0.0 : c->eye.z >= 0.0;
+    bed = t->lo.z >= -1e-3 && !(above && t->floor);
+    s->nqb = 0;
+    for (i = 0; i < (mesh != NULL ? k : s->nql); i++) {
+        lb = &s->ql[i];
+        for (e = 0; e < lb->ne && bed; e++) {
+            a = lb->v[lb->e[2 * e]];
+            b = lb->v[lb->e[2 * e + 1]];
+            if (fabs(a.z) < 1e-3 && fabs(b.z) < 1e-3)
+                add_line(s, i, e, 0);
+        }
+    }
+    nflat = s->nqb;
+    for (i = 0; i < s->nql; i++) {
+        lb = &s->ql[i];
+        if (lb == mesh) {
+            for (e = 0; e < s->nloose; e++)
+                add_line(s, i, s->loose[e], 1);
+            continue;
+        }
+        for (e = 0; e < lb->ne; e++) {
+            if (lb->v == pb->v &&
+                on_side(s, i, lb->e[2 * e], lb->e[2 * e + 1]))
+                continue;
+            a = lb->v[lb->e[2 * e]];
+            b = lb->v[lb->e[2 * e + 1]];
+            if (bed && (mesh == NULL || i < k) && fabs(a.z) < 1e-3 &&
+                fabs(b.z) < 1e-3)
+                continue;
+            add_line(s, i, e, mesh != NULL && i > k);
+        }
+    }
+    /* is the eye among the faces?  Their box tells when it is not. */
+    among = 0;
+    for (i = 0; i < 8 && !c->ortho; i++) {
+        a.x = i & 1 ? t->hi.x : t->lo.x;
+        a.y = i & 2 ? t->hi.y : t->lo.y;
+        a.z = i & 4 ? t->hi.z : t->lo.z;
+        among |= ed_v3_dot(ed_v3_sub(a, c->eye), c->fwd) <
+                 c->near_d * 1.001;
+    }
+    if (among)
+        among = ed_gv_range(c, pb, &z0, &z1);
+    ed_bsp_order(t, c, pb, among, s->qb + nflat, s->nqb - nflat);
+
+    vgrow(s, t->nv);
+    if (t->nv > s->capvst) {
+        s->capvst = s->capvv;
+        ed_free(s->vst);
+        s->vst = (unsigned long *)ed_calloc((size_t)s->capvst,
+                                            sizeof(unsigned long));
+        s->vnow = 0;
+    }
+    s->vnow++;
+    world_light(s);
+    s->vsrc = t->v;
+    s->vn = t->nv;
+    for (i = 0; above && i < nflat; i++)
+        tree_line(s, i, 0.0, 1.0);
+    for (i = 0, it = t->it; i < t->nit; i++, it++)
+        if (it->kind == ED_BI_LINE)
+            tree_line(s, nflat + t->fr[it->i].line, t->fr[it->i].t0,
+                      t->fr[it->i].t1);
+        else if (it->kind == ED_BI_EDGES || piece_face(s, &t->pc[it->i])) {
+            if (it->kind != ED_BI_FILL)
+                piece_edges(s, &t->pc[it->i], i, mesh);
+        }
+    for (i = 0; !above && i < nflat; i++)
+        tree_line(s, i, 0.0, 1.0);
+    while (s->nwas > 0) {
+        s->nwas -= 2;
+        s->pen[s->was[s->nwas]] = (unsigned char)s->was[s->nwas + 1];
+    }
+    s->vsrc = NULL;
+}
+
+/* a little more of the tree for pb, then of its sides: 1 ready, 0 not
+   yet, -1 it can't be made */
+static int tree_for(soft *s, const ed_pbatch *pb)
+{
+    int r, had;
+
+    if (s->bsp == NULL)
+        s->bsp = ed_bsp_create();
+    had = s->bsp->state == 1 && s->bsp->key == pb->key;
+    r = ed_bsp_build(s->bsp, pb, TREEMS);
+    if (r <= 0 || s->bsp->skey == pb->key)
+        return r;
+    if (!had)
+        return 0;
+    ed_bsp_sides(s->bsp, pb);
+    return 1;
+}
+
+static int sw_prep(ed_backend *b, const ed_pbatch *pb)
+{
+    return tree_for((soft *)b, pb) == 0;
+}
+
+/* The next frame is wanted fast: is there a tree for its faces? */
+static int sw_quick(ed_backend *b, const ed_camera *c, const ed_pbatch *pb)
+{
+    soft *s = (soft *)b;
+    int r;
+
+    ED_UNUSED(c);
+    s->quick = 0;
+    if (b->style == ED_STYLE_WIRE || b->xray || b->backedges)
+        return 0;
+    r = tree_for(s, pb);
+    s->quick = r > 0;
+    return r > 0 ? 1 : r == 0 ? -1 : 0;
 }
 
 /* ---- overlays ------------------------------------------------------ */
@@ -2475,6 +3332,8 @@ static void sw_compose(ed_backend *b, const ed_oitem *o, int n)
     int i, x0, y0, x1, y1;
     unsigned long rgb;
 
+    if (s->q)
+        paint_all(s);
     if (s->out == NULL || s->outsz != sz) {
         ed_free(s->out);
         s->out = (unsigned char *)ed_malloc((size_t)sz);
@@ -2543,6 +3402,14 @@ static void sw_close(ed_backend *b)
     ed_free(s->so);
     ed_free(s->sa);
     ed_free(s->ry);
+    ed_bsp_free(s->bsp);
+    ed_free(s->qb);
+    ed_free(s->qof);
+    ed_free(s->qs);
+    ed_free(s->pen);
+    ed_free(s->was);
+    ed_free(s->loose);
+    ed_free(s->vst);
     ed_free(s);
 }
 
@@ -2550,9 +3417,18 @@ ed_backend *ed_sw_create(int w, int h)
 {
     soft *s = (soft *)ed_calloc(1, sizeof *s);
 
+    int i, k;
+
+    for (i = 0; i < 4; i++)
+        for (k = 0; k < 4; k++) {
+            ((unsigned char *)(void *)&s->head[i])[k] = k >= i ? 255 : 0;
+            ((unsigned char *)(void *)&s->tail[i])[k] = k < i ? 255 : 0;
+        }
     s->b.name = "soft";
     s->b.resize = sw_resize;
     s->b.part = sw_part;
+    s->b.quick = sw_quick;
+    s->b.prep = sw_prep;
     s->b.begin = sw_begin;
     s->b.faces = sw_faces;
     s->b.polys = sw_polys;

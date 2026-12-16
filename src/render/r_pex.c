@@ -96,6 +96,7 @@ void ed_px_close(ed_pex *p)
 #include <X11/PEX5/PEXlib.h>
 #include <X11/extensions/multibuf.h>
 #include "render/r_soft.h"
+#include "render/glview.h"
 
 #define CHUNK 1024              /* edges per PEX request (and poll) */
 #define BIAS  0.005             /* lines and hatching: this much nearer */
@@ -338,32 +339,6 @@ static double dot3(const double *a, ed_v3 b)
     return a[0] * b.x + a[1] * b.y + a[2] * b.z;
 }
 
-static double depth_of(const ed_camera *c, ed_v3 v)
-{
-    return c->fwd.x * (v.x - c->eye.x) + c->fwd.y * (v.y - c->eye.y) +
-           c->fwd.z * (v.z - c->eye.z);
-}
-
-/* the depths of the points in front of the eye: 0 if there are none */
-static int zrange(const ed_camera *c, const ed_v3 *v, int n, double *z0,
-                  double *z1, int have)
-{
-    double z;
-    int i;
-
-    for (i = 0; i < n; i++) {
-        z = depth_of(c, v[i]);
-        if (!c->ortho && z < c->near_d)
-            continue;
-        if (!have || z < *z0)
-            *z0 = z;
-        if (!have || z > *z1)
-            *z1 = z;
-        have = 1;
-    }
-    return have;
-}
-
 /* the renderer's NPC box: the view's shape */
 static void set_size(ed_pex *p, int w, int h)
 {
@@ -427,31 +402,9 @@ static void set_views(ed_pex *p, double nz, double fz)
 static void start(ed_pex *p, const ed_pbatch *pb)
 {
     const ed_camera *c = p->cam;
-    double z0 = 0.0, z1 = 0.0, nz, fz, r;
-    int have = 0;
+    double nz, fz;
 
-    if (pb != NULL) {
-        have = zrange(c, pb->v, pb->nv, &z0, &z1, 0);
-        have = zrange(c, pb->xv, pb->nxv, &z0, &z1, have);
-    }
-    p->among = 0;
-    if (c->ortho) {
-        if (!have) {
-            z0 = c->dist * 0.5;
-            z1 = c->dist * 1.5;
-        }
-        /* lines (the axes) may reach far beyond the faces */
-        r = z1 - z0 + 1000.0;
-        nz = z0 - 10.0 * r;
-        fz = z1 + 10.0 * r;
-    } else {
-        p->among = pb != NULL && pb->np > 0 && have &&
-                   z0 < c->near_d * 1.001;
-        nz = have ? 0.5 * z0 : c->near_d;
-        if (nz < c->near_d)
-            nz = c->near_d;
-        fz = 0.0;
-    }
+    p->among = ed_gv_range(c, pb, &nz, &fz);
     set_size(p, c->w, c->h);
     set_views(p, nz, fz);
     PEXBeginRendering(p->dpy, p->mb[p->back], p->rdr);

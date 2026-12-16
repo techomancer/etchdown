@@ -148,8 +148,10 @@ static void soft(ed_msnap *ms, ed_eset *s, const ed_m4 *M, ed_h i, int a,
     k = ms->npe++;
     ms->pe[2 * k] = a;
     ms->pe[2 * k + 1] = b;
-    ms->pn[2 * k] = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n1, t)));
-    ms->pn[2 * k + 1] = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n2, t)));
+    n1 = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n1, t)));
+    n2 = ed_v3_cross(tw, ed_m4_dir(M, ed_v3_cross(n2, t)));
+    ms->pn[2 * k] = ed_v3_norm(n1);
+    ms->pn[2 * k + 1] = ed_v3_norm(n2);
     ms->pc[k] = (ed_u8)cls;
 }
 
@@ -795,11 +797,9 @@ void ed_ms_profile(ed_msnap *ms, const ed_camera *c)
             d = ed_v3_sub(ed_v3_scale(ed_v3_add(v[a], v[b]), 0.5), c->eye);
         /* one face toward the eye, the other away; a face seen edge-on
            (as in a plan view of a cylinder) makes no profile */
-        e = 1.0e-9 * ed_v3_len(d);
+        e = 1.0e-9 * (fabs(d.x) + fabs(d.y) + fabs(d.z));
         s1 = ed_v3_dot(ms->pn[2 * i], d);
         s2 = ed_v3_dot(ms->pn[2 * i + 1], d);
-        s1 /= ed_v3_len(ms->pn[2 * i]) + 1.0e-300;
-        s2 /= ed_v3_len(ms->pn[2 * i + 1]) + 1.0e-300;
         if (!((s1 > e && s2 < -e) || (s1 < -e && s2 > e)))
             continue;
         k = ms->pc[i];

@@ -24,6 +24,7 @@ static const suite suites[] = {
     { "icon", t_icon },
     { "soft", t_soft },
     { "paint", t_paint },
+    { "bsp", t_bsp },
     { "io", t_io },
     { "solid", t_solid },
     { "print", t_print },

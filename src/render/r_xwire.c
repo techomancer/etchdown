@@ -13,10 +13,11 @@
  * Pixmap copy of it is kept.
  *
  * Quick frames (xw_quick(), while the view moves) of Hidden Line and
- * Shaded: painter.c puts the faces in order, far ones first, and the X
- * server fills them in "model", as in Wireframe.  A server with a
- * graphics chip fills a face many times faster than the rasterizer can,
- * and only what changed is copied.  One color a face, no dithering.
+ * Shaded: with shared memory r_soft.c paints the faces in order, far
+ * ones first, from a tree made once (bsp.c), so it needs no depth.
+ * Without it (the display is another computer's) painter.c puts them in
+ * order and the X server fills them in "model", as in Wireframe: a few
+ * KB go over the network, not a picture.  One color a face.
  *
  * With PEX (ed_xw_use_pex): Hidden Line, Shaded and Monochrome are
  * drawn by the server's PEX in a hidden buffer of the window, which
@@ -260,7 +261,9 @@ static int shm_error(Display *dpy, XErrorEvent *ev)
 }
 
 /* The image in memory the server shares: nothing is sent, the server
-   reads it.  0 if the server cannot (no MIT-SHM, another machine). */
+   reads it.  0 if the server cannot (no MIT-SHM, another machine).
+   Others may read it too: the server can run as another user (HP-UX:
+   daemon). */
 static int shm_image(xwire *x, ximage *p)
 {
     XErrorHandler old;
@@ -275,7 +278,7 @@ static int shm_image(xwire *x, ximage *p)
     if (p->im == NULL)
         return 0;
     p->si.shmid = shmget(IPC_PRIVATE, (size_t)p->im->bytes_per_line *
-                         (size_t)p->im->height, IPC_CREAT | 0600);
+                         (size_t)p->im->height, IPC_CREAT | 0644);
     p->si.shmaddr = p->si.shmid < 0 ? (char *)-1 :
                     (char *)shmat(p->si.shmid, NULL, 0);
     if (p->si.shmaddr == (char *)-1) {
@@ -287,7 +290,7 @@ static int shm_image(xwire *x, ximage *p)
         return 0;
     }
     p->im->data = p->si.shmaddr;
-    p->si.readOnly = False;
+    p->si.readOnly = True;
     XSync(x->dpy, False);
     shm_failed = 0;
     old = XSetErrorHandler(shm_error);
@@ -1647,14 +1650,25 @@ static void paint_all(xwire *x)
         }
 }
 
+/* Quick frames: by the CPU, in order, without depth (r_soft.c), where
+   the server takes a picture from shared memory.  Else a picture would
+   be long on its way, and the server fills the polygons itself. */
 static int xw_quick(ed_backend *b, const ed_camera *c, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
+    int r;
 
     x->quick = 0;
     if (b->style == ED_STYLE_WIRE || b->xray || b->backedges ||
         x->pal->mono || by_hw(x, b))
         return 0;
+    if (x->sw != NULL && ed_xw_shm(b)) {
+        x->sw->style = b->style;
+        x->sw->xray = x->sw->backedges = 0;
+        r = x->sw->quick(x->sw, c, pb);
+        if (r != 0)
+            return r;
+    }
     if (x->pnt == NULL)
         x->pnt = ed_pt_create();
     if (!ed_pt_order(x->pnt, c, pb))
@@ -1662,6 +1676,15 @@ static int xw_quick(ed_backend *b, const ed_camera *c, const ed_pbatch *pb)
     x->qpb = pb;
     x->quick = 1;
     return 1;
+}
+
+static int xw_prep(ed_backend *b, const ed_pbatch *pb)
+{
+    xwire *x = (xwire *)b;
+
+    if (x->pal->mono || by_hw(x, b) || x->sw == NULL || !ed_xw_shm(b))
+        return 0;
+    return x->sw->prep(x->sw, pb);
 }
 
 /* ---- composing ----------------------------------------------------- */
@@ -1926,6 +1949,7 @@ ed_backend *ed_xw_create(Display *dpy, Window win, int depth,
     x->b.part = xw_part;
     x->b.again = xw_again;
     x->b.quick = xw_quick;
+    x->b.prep = xw_prep;
     x->b.begin = xw_begin;
     x->b.faces = xw_faces;
     x->b.polys = xw_polys;

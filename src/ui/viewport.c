@@ -136,6 +136,7 @@ struct ed_viewport {
     int           nofig;        /* the view moves, frames are slow: without
                                    the scale figure until it stops */
     XtWorkProcId  work;
+    XtWorkProcId  prep;         /* getting ready for quick frames */
 
     ed_camera     hist[HIST_MAX];
     int           nhist;
@@ -385,8 +386,20 @@ static int edit_wire(ed_viewport *vp)
            (vp->nopart ? vp->ms_t[0] : vp->ms_e) > vp->budget;
 }
 
+/* Nothing else to do: get ready for quick frames of this model. */
+static Boolean idle_prep(XtPointer client)
+{
+    ed_viewport *vp = (ed_viewport *)client;
+
+    if (!vp->dirty && vp->be->prep(vp->be, &vp->ms.allf))
+        return False;
+    vp->prep = 0;
+    return True;
+}
+
 /* Draw one frame.  Returns 0 if it was interrupted, -1 if lod is
-   LOD_QUICK and there is none of this view (nothing is drawn). */
+   LOD_QUICK and there is none of this view (nothing is drawn), -2: there
+   is none yet. */
 static int render(ed_viewport *vp, int lod, int interruptible)
 {
     ed_backend *be = vp->be;
@@ -426,8 +439,11 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     be->backedges = vp->app->backedges;
     be->lod = slod;
     be->standin = style != vp->app->face_style;
-    if (quick && !be->quick(be, &vp->cam, &vp->ms.allf))
-        return -1;
+    if (quick) {
+        i = be->quick(be, &vp->cam, &vp->ms.allf);
+        if (i <= 0)
+            return i < 0 ? -2 : -1;
+    }
     if (style != ED_STYLE_WIRE && lod == 0 && !vp->nofig)
         part = only_part(vp);
     vp->seen = vp->slid = 0;
@@ -472,6 +488,10 @@ static int render(ed_viewport *vp, int lod, int interruptible)
                 vp->ms_e = 0.0;
         }
     }
+    if (lod == 0 && !ew && style != ED_STYLE_WIRE && vp->lod_on &&
+        vp->ms_t[0] > vp->qfrom && !vp->app->model.un.open &&
+        be->prep != NULL && vp->prep == 0)
+        vp->prep = XtAppAddWorkProc(vp->app->ctx, idle_prep, (XtPointer)vp);
     vp->lod_now = lod;
     vp->ewire = ew;
     vp->need_full = lod != 0 || ew || vp->nofig;
@@ -557,7 +577,8 @@ static void moving(ed_viewport *vp, int lod)
         r = render(vp, LOD_QUICK, 0);
         if (r >= 0)
             return;
-        vp->noq = QUICK_WAIT;
+        if (r == -1)
+            vp->noq = QUICK_WAIT;
     }
     render(vp, lod, 0);
 }
@@ -1523,6 +1544,8 @@ void ed_vp_destroy(ed_viewport *vp)
         XtRemoveWorkProc(vp->twork);
     if (vp->work != 0)
         XtRemoveWorkProc(vp->work);
+    if (vp->prep != 0)
+        XtRemoveWorkProc(vp->prep);
     if (vp->rest != 0)
         XtRemoveTimeOut(vp->rest);
     vp->be->close(vp->be);
