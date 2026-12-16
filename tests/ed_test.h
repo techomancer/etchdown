@@ -57,6 +57,7 @@ void t_model(void);
 void t_group(void);
 void t_icon(void);
 void t_soft(void);
+void t_paint(void);
 void t_io(void);
 void t_solid(void);
 void t_print(void);

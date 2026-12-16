@@ -26,7 +26,8 @@ VIEW_O = src/view/camera.o src/view/nav.o src/view/pick.o \
          src/infer/infer.o
 SCN_O  = src/render/wmesh.o src/render/testscn.o src/render/scene.o \
          src/render/msnap.o src/render/r_soft.o src/render/demoscn.o \
-         src/render/tiles.o
+         src/render/tiles.o src/render/painter.o \
+         src/render/glview.o
 TOOL_O = src/tool/tool.o src/tool/select.o src/tool/line.o \
          src/tool/eraser.o src/tool/rect.o src/tool/circle.o \
          src/tool/arc.o src/tool/pushtool.o src/tool/xsel.o \
@@ -35,8 +36,7 @@ TOOL_O = src/tool/tool.o src/tool/select.o src/tool/line.o \
          src/tool/offset.o src/tool/paste.o src/tool/bed.o \
          src/tool/followme.o src/tool/solidtl.o src/tool/bucket.o
 REND_O = src/render/xcolor.o src/render/r_xwire.o src/render/r_pex.o \
-         src/render/r_ogl.o src/render/r_igl.o src/render/glview.o \
-         src/render/r_phigs.o
+         src/render/r_ogl.o src/render/r_igl.o src/render/r_phigs.o
 UI_O   = src/ui/main.o src/ui/app.o src/ui/mainwin.o src/ui/cmdtab.o \
          src/ui/viewport.o src/ui/toolbar.o src/ui/files.o \
          src/ui/visual.o src/ui/probe.o src/ui/inspect.o src/ui/comps.o \
@@ -51,7 +51,7 @@ TEST_O = tests/tmain.o tests/t_port.o tests/t_math.o tests/t_view.o \
          tests/t_scene.o tests/t_geom.o tests/t_doc.o tests/t_vcb.o \
          tests/t_tool.o tests/t_model.o tests/t_group.o tests/t_icon.o \
          tests/t_soft.o tests/t_io.o tests/t_solid.o \
-         tests/t_print.o tests/t_csg.o tests/t_mat.o
+         tests/t_print.o tests/t_csg.o tests/t_mat.o tests/t_paint.o
 FUZZ_O = tests/fuzz.o
 DRIVE_O = tests/drive.o
 
@@ -96,7 +96,7 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/render/demoscn.h src/render/tiles.h \
        src/render/xcolor.h src/render/r_xwire.h src/render/r_soft.h \
        src/render/r_pex.h src/render/r_ogl.h src/render/glview.h \
-       src/render/r_phigs.h \
+       src/render/r_phigs.h src/render/painter.h \
        src/ui/app.h src/ui/viewport.h src/ui/visual.h src/ui/probe.h \
        src/ui/speed.h \
        tests/ed_test.h

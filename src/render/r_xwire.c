@@ -12,6 +12,12 @@
  * where the server has MIT-SHM.  That image is the model layer: no
  * Pixmap copy of it is kept.
  *
+ * Quick frames (xw_quick(), while the view moves) of Hidden Line and
+ * Shaded: painter.c puts the faces in order, far ones first, and the X
+ * server fills them in "model", as in Wireframe.  A server with a
+ * graphics chip fills a face many times faster than the rasterizer can,
+ * and only what changed is copied.  One color a face, no dithering.
+ *
  * With PEX (ed_xw_use_pex): Hidden Line, Shaded and Monochrome are
  * drawn by the server's PEX in a hidden buffer of the window, which
  * compose() shows, with the overlays on it; X-ray and Back Edges stay
@@ -52,6 +58,8 @@
 #include "render/r_phigs.h"
 #include "render/glview.h"
 #include "render/tiles.h"
+#include "render/painter.h"
+#include "render/scene.h"
 
 #define CHUNK 512               /* segments per XDrawSegments + poll */
 #define PGUARD 2000.0           /* polygons clip to the view + this */
@@ -152,7 +160,24 @@ typedef struct {
 
     ed_phigs        *ph;        /* PHIGS, if it draws here (r_phigs.h) */
     int              phf;       /* this frame's model layer is PHIGS's */
+
+    ed_painter      *pnt;       /* quick frames: the order of the faces */
+    int              quick;     /* the next frame is one */
+    int              paint;     /* this one is, and is not yet painted: */
+    const ed_pbatch *qpb, *qsel;            /* ... the faces, the selected
+                                               ones */
+    ed_lbatch        ql[ED_SCN_MAXB];       /* ... the lines */
+    int              nql;
+    GC               egc;       /* ... the pen for edges */
+    /* per tile of "model": a face covers it, so it needs no sky and
+       ground first; the one pixel value it has all over, or NO_PIX, now
+       and in the frame before (then it need not be copied) */
+    unsigned char   *cov;
+    unsigned long   *uni, *uni0;
+    unsigned char   *lmk;       /* ... lines or dots are on it */
 } xwire;
+
+#define NO_PIX (~0UL)
 
 static void set_pen(xwire *x, unsigned long pix, int dash, int width)
 {
@@ -189,7 +214,12 @@ static void free_maps(xwire *x)
     x->back_ok = x->have_ovb = 0;
     ed_free(x->ink);
     ed_free(x->chg);
-    x->ink = x->chg = NULL;
+    ed_free(x->cov);
+    ed_free(x->lmk);
+    ed_free(x->uni);
+    ed_free(x->uni0);
+    x->ink = x->chg = x->cov = x->lmk = NULL;
+    x->uni = x->uni0 = NULL;
     x->wok = 0;
 }
 
@@ -475,6 +505,12 @@ static void blit(xwire *x, int from, Drawable to, const int *r)
     }
 }
 
+static void no_uni(unsigned long *u, int n)
+{
+    while (n-- > 0)
+        *u++ = NO_PIX;
+}
+
 static void xw_resize(ed_backend *b, int w, int h)
 {
     xwire *x = (xwire *)b;
@@ -490,6 +526,17 @@ static void xw_resize(ed_backend *b, int w, int h)
                              (unsigned int)h, (unsigned int)x->depth);
     x->w = w;
     x->h = h;
+    x->cov = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
+                                        (size_t)ED_TILES(h), 1);
+    x->uni = (unsigned long *)ed_malloc((size_t)ED_TILES(w) *
+                                        (size_t)ED_TILES(h) *
+                                        sizeof(unsigned long));
+    x->uni0 = (unsigned long *)ed_malloc((size_t)ED_TILES(w) *
+                                         (size_t)ED_TILES(h) *
+                                         sizeof(unsigned long));
+    no_uni(x->uni, ED_TILES(w) * ED_TILES(h));
+    x->lmk = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
+                                        (size_t)ED_TILES(h), 1);
     x->ink = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
                                         (size_t)ED_TILES(h), 1);
     x->chg = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
@@ -523,7 +570,7 @@ static int xw_part(ed_backend *b, const ed_camera *c, const ed_pbatch *pb,
 }
 
 /* Draw on "model" only in the tiles with lines (lines drawn there go
-   away), and down to row y1. */
+   away), and down to row y1; not where a face will cover it all. */
 static void clip_ink(xwire *x, int y1)
 {
     XRectangle xr[MAXCL];
@@ -531,6 +578,11 @@ static void clip_ink(xwire *x, int y1)
 
     if (y1 > 0)
         ed_tile_box(x->ink, x->w, x->h, 0, 0, x->w - 1, y1 - 1);
+    for (i = 0; i < nt; i++) {
+        x->chg[i] |= x->ink[i];
+        if (x->paint && x->cov[i])
+            x->ink[i] = 0;
+    }
     n = ed_tile_rects(x->ink, x->w, x->h, r, MAXCL);
     for (i = 0; i < n; i++) {
         xr[i].x = (short)r[4 * i];
@@ -539,10 +591,10 @@ static void clip_ink(xwire *x, int y1)
         xr[i].height = (unsigned short)r[4 * i + 3];
     }
     XSetClipRectangles(x->dpy, x->gc, 0, 0, xr, n, Unsorted);
-    for (i = 0; i < nt; i++)
-        x->chg[i] |= x->ink[i];
     memset(x->ink, 0, (size_t)nt);
 }
+
+static void covered(xwire *x);          /* quick frames, below */
 
 static void fill(xwire *x, unsigned long pix, int y0, int y1)
 {
@@ -734,10 +786,14 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     x->bg = bg;
     x->pvof = NULL;
     x->wpb = NULL;
+    x->paint = x->quick;
+    x->quick = 0;
+    x->nql = 0;
+    x->qsel = NULL;
     x->oglf = hw && x->og != NULL;
     x->phf = hw && !x->oglf && x->ph != NULL;
     x->pexf = hw && !x->oglf && !x->phf;
-    x->raster = b->style != ED_STYLE_WIRE && !hw;
+    x->raster = b->style != ED_STYLE_WIRE && !hw && !x->paint;
     x->mchg = x->raster ? 2 : 1;
     x->mdst = x->model;
     hrz = bg->horizon < -1.0 ? -1 : bg->horizon > x->h + 1.0 ? x->h + 1
@@ -793,6 +849,10 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
         x->pending = 1;
         return;
     }
+    if (x->paint)
+        covered(x);
+    else if (!x->pexf)
+        no_uni(x->uni, ED_TILES(x->w) * ED_TILES(x->h));
     if (!x->pexf) {
         /* the rest has the right sky and ground from before */
         if (x->wok && x->wground == bg->ground && !x->nopart) {
@@ -962,6 +1022,8 @@ static void xw_faces(ed_backend *b, const ed_pbatch *pb)
 {
     xwire *x = (xwire *)b;
 
+    if (x->paint)
+        return;                 /* xw_quick() has them */
     if (x->oglf)
         ed_og_faces(x->og, pb);
     else if (x->phf)
@@ -979,6 +1041,10 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
     xwire *x = (xwire *)b;
     int p, l, k = 0, off = 0, n, at, x0, y0, x1, y1;
 
+    if (x->paint) {
+        x->qsel = pb;
+        return;
+    }
     if (x->oglf) {
         ed_og_polys(x->og, pb);
         return;
@@ -1001,18 +1067,21 @@ static void xw_polys(ed_backend *b, const ed_pbatch *pb)
     XSetStipple(x->dpy, x->gc, x->dots);
     XSetFillStyle(x->dpy, x->gc, FillStippled);
     for (p = 0; p < pb->np; p++) {
-        /* every loop closed, then back to the very first point: with the
-           even-odd rule the holes stay open and the bridges cancel */
+        /* every loop closed, and after each back to the very first point:
+           with the even-odd rule the holes stay open and the bridges
+           cancel */
         at = 0;
         for (l = 0; l < pb->nloop[p]; l++, k++) {
-            n = pb->llen[k];
-            at += loop_pts(x, pb, pb->idx + off, n, at);
-            off += n;
+            n = loop_pts(x, pb, pb->idx + off, pb->llen[k], at);
+            off += pb->llen[k];
+            if (n > 0 && at > 0) {
+                ptgrow(x, at + n + 1);
+                x->pt[at + n++] = x->pt[0];
+            }
+            at += n;
         }
         if (at >= 4) {
-            ptgrow(x, at + 1);
-            x->pt[at] = x->pt[0];
-            XFillPolygon(x->dpy, x->model, x->gc, x->pt, at + 1, Complex,
+            XFillPolygon(x->dpy, x->model, x->gc, x->pt, at, Complex,
                          CoordModeOrigin);
             x0 = y0 = 32767;
             x1 = y1 = -32767;
@@ -1052,6 +1121,11 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     const int *ef = NULL;
     int i, a, z, first, n = 0;
 
+    if (x->paint) {
+        if (lb->ne > 0 && x->nql < ED_SCN_MAXB)
+            x->ql[x->nql++] = *lb;
+        return 1;
+    }
     if (x->oglf)
         return ed_og_lines(x->og, lb, b->interruptible ? b->poll : NULL,
                            b->poll_arg);
@@ -1286,6 +1360,312 @@ static void overlays(xwire *x, Drawable d, const ed_oitem *o, int n)
    in the window: show the new one, then the overlays on it.  To take
    old overlays away, PHIGS draws its frame again; the others need a
    new frame (see r_pex.h). */
+/* ---- quick frames ------------------------------------------------- */
+
+/* pixel k spans k .. k + 1, as in r_soft.c; X has its center at k */
+static short pxf(double v)
+{
+    return px(v - 0.5);
+}
+
+/* the one pixel value nearest to rgb */
+static unsigned long flat_pix(xwire *x, unsigned long rgb)
+{
+    ed_paint p;
+
+    ed_xc_paint(x->pal, rgb, &p);
+    return (unsigned long)p.p[1];       /* the dither's middle */
+}
+
+static unsigned long face_pix(xwire *x, const ed_pface *d)
+{
+    const ed_pbatch *pb = x->qpb;
+    const unsigned long *mr = pb->mrgb != NULL ? pb->mrgb + 2 * d->f : NULL;
+    int cls = pb->cls != NULL ? pb->cls[d->f] : 0;
+
+    return flat_pix(x, ed_sw_face_rgb(d->pl, d->back, cls, x->b.style, mr));
+}
+
+/* d's points into x->pt, its loops joined: every loop closed, and after
+   each back to the very first point (see xw_polys()).  Returns how many;
+   *shape: for XFillPolygon. */
+static int face_pts(xwire *x, const ed_pface *d, int *shape)
+{
+    const double *q;
+    XPoint *t;
+    long cr;
+    int l, i, n, at = 0, left = 0, right = 0;
+
+    ptgrow(x, d->nq + 2 * d->nl + 1);
+    for (l = d->l0; l < d->l0 + d->nl; l++) {
+        q = ed_pt_loop(x->pnt, l, &n);
+        if (n == 0)
+            continue;
+        t = x->pt + at;
+        for (i = 0; i < n; i++) {
+            t[i].x = pxf(q[2 * i]);
+            t[i].y = pxf(q[2 * i + 1]);
+        }
+        t[n] = t[0];
+        at += n + 1;
+        if (t != x->pt)
+            x->pt[at++] = x->pt[0];
+    }
+    *shape = Complex;
+    if (d->nl == 1 && at >= 4) {
+        /* turns one way only: the server's fast case */
+        t = x->pt;
+        n = at - 1;
+        for (i = 0; i < n; i++) {
+            const XPoint *a = t + i, *b = t + (i + 1) % n;
+            const XPoint *c = t + (i + 2) % n;
+
+            cr = (long)(b->x - a->x) * (c->y - b->y) -
+                 (long)(b->y - a->y) * (c->x - b->x);
+            left |= cr < 0;
+            right |= cr > 0;
+        }
+        if (!left || !right)
+            *shape = Convex;
+    }
+    return at;
+}
+
+/* is face f one of the selected ones? */
+static int picked(const xwire *x, int f)
+{
+    const ed_pbatch *s = x->qsel;
+    const int *idx;
+    int p, l, n, k = 0, off = 0;
+
+    if (s == NULL || s->np <= 0 || s->v != x->qpb->v)
+        return 0;
+    idx = ed_pt_corners(x->pnt, f, &n);
+    for (p = 0; p < s->np; p++) {
+        if (s->llen[k] == n &&
+            memcmp(s->idx + off, idx, (size_t)n * sizeof(int)) == 0)
+            return 1;
+        for (l = 0; l < s->nloop[p]; l++, k++)
+            off += s->llen[k];
+    }
+    return 0;
+}
+
+/* The tiles a box (x0 y0 x1 y1) touches: first and last in t[0..1]
+   across, t[2..3] down.  0: none. */
+static int box_tiles(const xwire *x, const double *box, int *t)
+{
+    t[0] = box[0] < 1.0 ? 0 : ((int)box[0] - 1) >> ED_TSHIFT;
+    t[2] = box[1] < 1.0 ? 0 : ((int)box[1] - 1) >> ED_TSHIFT;
+    t[1] = (box[2] > x->w - 2.0 ? x->w - 1 : (int)box[2] + 1) >> ED_TSHIFT;
+    t[3] = (box[3] > x->h - 2.0 ? x->h - 1 : (int)box[3] + 1) >> ED_TSHIFT;
+    return box[2] >= -1.0 && box[3] >= -1.0 && box[0] <= x->w &&
+           box[1] <= x->h;
+}
+
+/* What the faces make of each tile: cov and uni (before the lines). */
+static void covered(xwire *x)
+{
+    const ed_pface *d;
+    const double *q, *a, *b;
+    unsigned long *u, pix;
+    double lo, hi, y0, y1, nx, ny, e, turn;
+    int tw = ED_TILES(x->w), k, i, n, r, c, t[4], c0, c1;
+
+    u = x->uni0;
+    x->uni0 = x->uni;
+    x->uni = u;
+    no_uni(u, tw * ED_TILES(x->h));
+    memset(x->cov, 0, (size_t)tw * (size_t)ED_TILES(x->h));
+    for (k = 0; k < ed_pt_count(x->pnt); k++) {
+        d = ed_pt_face(x->pnt, k);
+        if (!box_tiles(x, d->box, t))
+            continue;
+        for (r = t[2]; r <= t[3]; r++)
+            no_uni(u + r * tw + t[0], t[1] - t[0] + 1);
+        if (d->nl != 1 || d->box[2] - d->box[0] < ED_TSIZE ||
+            d->box[3] - d->box[1] < ED_TSIZE)
+            continue;
+        q = ed_pt_loop(x->pnt, d->l0, &n);
+        for (i = 0, turn = 0.0; i < n; i++) {
+            a = q + 2 * i;
+            b = q + 2 * ((i + 1) % n);
+            turn += a[0] * b[1] - a[1] * b[0];
+        }
+        pix = face_pix(x, d);
+        for (r = t[2]; r <= t[3]; r++) {
+            /* inside every side, with a pixel to spare, all over the
+               row's height: from lo to hi.  (Right for convex faces; of
+               another one this is a part, if there is any.) */
+            y0 = r << ED_TSHIFT;
+            y1 = y0 + ED_TSIZE;
+            lo = -1.0;
+            hi = x->w + ED_TSIZE;
+            for (i = 0; i < n && lo < hi; i++) {
+                a = q + 2 * i;
+                b = q + 2 * ((i + 1) % n);
+                nx = turn > 0.0 ? a[1] - b[1] : b[1] - a[1];
+                ny = turn > 0.0 ? b[0] - a[0] : a[0] - b[0];
+                e = nx * a[0] + ny * a[1] + fabs(nx) + fabs(ny) -
+                    ny * (ny > 0.0 ? y0 : y1);
+                if (nx > 1e-9)
+                    lo = ED_MAX(lo, e / nx);
+                else if (nx < -1e-9)
+                    hi = ED_MIN(hi, e / nx);
+                else if (e > 0.0)
+                    hi = lo;
+            }
+            if (lo >= hi)
+                continue;
+            c0 = lo <= 0.0 ? 0 : ((int)lo + ED_TSIZE) >> ED_TSHIFT;
+            c1 = hi >= x->w ? tw : (int)hi >> ED_TSHIFT;
+            for (c = c0; c < c1; c++) {
+                x->cov[r * tw + c] = 1;
+                u[r * tw + c] = pix;
+            }
+        }
+    }
+}
+
+static void paint_face(xwire *x, const ed_pface *d)
+{
+    int n, shape;
+
+    n = face_pts(x, d, &shape);
+    if (n < 4)
+        return;
+    ed_tile_box(x->ink, x->w, x->h, (int)ED_MAX(d->box[0] - 1.0, -9.0),
+                (int)ED_MAX(d->box[1] - 1.0, -9.0),
+                (int)ED_MIN(d->box[2] + 1.0, x->w + 9.0),
+                (int)ED_MIN(d->box[3] + 1.0, x->h + 9.0));
+    set_pen(x, face_pix(x, d), ED_DASH_SOLID, 1);
+    XFillPolygon(x->dpy, x->model, x->gc, x->pt, n, shape,
+                 CoordModeOrigin);
+    if (picked(x, d->f)) {
+        set_pen(x, x->pal->pix[ED_COL_SELECT], ED_DASH_SOLID, 1);
+        XSetStipple(x->dpy, x->gc, x->dots);
+        XSetFillStyle(x->dpy, x->gc, FillStippled);
+        XFillPolygon(x->dpy, x->model, x->gc, x->pt, n, shape,
+                     CoordModeOrigin);
+        XSetFillStyle(x->dpy, x->gc, FillSolid);
+        ed_tile_box(x->lmk, x->w, x->h, (int)ED_MAX(d->box[0], 0.0),
+                    (int)ED_MAX(d->box[1], 0.0),
+                    (int)ED_MIN(d->box[2], (double)x->w),
+                    (int)ED_MIN(d->box[3], (double)x->h));
+    }
+}
+
+/* n segments of x->seg with pen gc, and their tiles */
+static void segments(xwire *x, GC gc, int n)
+{
+    const XSegment *s = x->seg;
+    int i;
+
+    if (n <= 0)
+        return;
+    XDrawSegments(x->dpy, x->model, gc, x->seg, n);
+    for (i = 0; i < n; i++, s++)
+        ed_tile_line(x->lmk, x->w, x->h, s->x1, s->y1, s->x2, s->y2,
+                     x->wide);
+}
+
+static int add_seg(xwire *x, GC gc, int n, const double *o)
+{
+    XSegment *s = &x->seg[n];
+
+    s->x1 = pxf(o[0]);
+    s->y1 = pxf(o[1]);
+    s->x2 = pxf(o[2]);
+    s->y2 = pxf(o[3]);
+    if (++n < CHUNK)
+        return n;
+    segments(x, gc, n);
+    return 0;
+}
+
+/* The faces, each with the edges that show on it, then the other lines
+   where no face hides them. */
+static void paint_all(xwire *x)
+{
+    const ed_lbatch *lb, *mesh = NULL;
+    double o[4 * 64];
+    int i, j, k, e, n, m, np, under;
+
+    for (i = 0; i < x->nql && mesh == NULL; i++)
+        if (x->ql[i].key != 0 && x->ql[i].key == x->qpb->key)
+            mesh = &x->ql[i];
+    if (x->egc == NULL) {
+        x->egc = XCreateGC(x->dpy, x->win, 0, NULL);
+        XSetForeground(x->dpy, x->egc, x->pal->pix[ED_COL_EDGE]);
+    }
+    if (mesh != NULL)
+        ed_pt_edges(x->pnt, mesh);
+    x->wide = 1;
+    np = ed_pt_count(x->pnt);
+    for (k = 0; k < np; k++) {
+        paint_face(x, ed_pt_face(x->pnt, k));
+        n = 0;
+        if (mesh != NULL)
+            for (e = ed_pt_edge1(x->pnt, k); e >= 0;
+                 e = ed_pt_next(x->pnt, e))
+                if (ed_pt_seg(x->pnt, mesh->e[2 * e], mesh->e[2 * e + 1],
+                              o))
+                    n = add_seg(x, x->egc, n, o);
+        segments(x, x->egc, n);
+    }
+    /* in the order they came: what comes before the model's edges is
+       drawn over by them (under) */
+    for (i = 0, under = 1; i < x->nql; i++) {
+        lb = &x->ql[i];
+        set_pen(x, x->pal->pix[lb->color], lb->dash, lb->width);
+        x->wide = lb->width > 1 ? lb->width / 2 + 1 : 1;
+        n = 0;
+        if (lb == mesh) {
+            under = 0;
+            for (e = ed_pt_edge1(x->pnt, np); e >= 0;
+                 e = ed_pt_next(x->pnt, e)) {
+                m = ed_pt_line(x->pnt, lb->v[lb->e[2 * e]],
+                               lb->v[lb->e[2 * e + 1]], 0, o, 64);
+                for (j = 0; j < m; j++)
+                    n = add_seg(x, x->gc, n, o + 4 * j);
+            }
+        } else {
+            for (e = 0; e < lb->ne; e++) {
+                m = ed_pt_line(x->pnt, lb->v[lb->e[2 * e]],
+                               lb->v[lb->e[2 * e + 1]], under, o, 64);
+                for (j = 0; j < m; j++)
+                    n = add_seg(x, x->gc, n, o + 4 * j);
+            }
+        }
+        segments(x, x->gc, n);
+    }
+    for (i = 0, n = ED_TILES(x->w) * ED_TILES(x->h); i < n; i++)
+        if (x->lmk[i]) {
+            x->ink[i] = 1;
+            x->uni[i] = NO_PIX;
+            x->lmk[i] = 0;
+        }
+}
+
+static int xw_quick(ed_backend *b, const ed_camera *c, const ed_pbatch *pb)
+{
+    xwire *x = (xwire *)b;
+
+    x->quick = 0;
+    if (b->style == ED_STYLE_WIRE || b->xray || b->backedges ||
+        x->pal->mono || by_hw(x, b))
+        return 0;
+    if (x->pnt == NULL)
+        x->pnt = ed_pt_create();
+    if (!ed_pt_order(x->pnt, c, pb))
+        return 0;
+    x->qpb = pb;
+    x->quick = 1;
+    return 1;
+}
+
+/* ---- composing ----------------------------------------------------- */
+
 static void win_compose(xwire *x, const ed_oitem *o, int n)
 {
     if (x->pend) {
@@ -1319,8 +1699,12 @@ static void win_compose(xwire *x, const ed_oitem *o, int n)
 static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
 {
     xwire *x = (xwire *)b;
-    int i, n0, nb[4], all[4], src;
+    int i, n0, nb[4], all[4], src, painted = x->paint;
 
+    if (painted) {
+        paint_all(x);
+        x->paint = 0;
+    }
     if (x->phf || x->pexf || (x->oglf && ed_og_shows(x->og))) {
         win_compose(x, o, n);
         return;
@@ -1343,8 +1727,11 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
     }
     if (x->mchg == 3) {
         n0 = ED_TILES(x->w) * ED_TILES(x->h);
-        for (i = 0; i < n0; i++)
+        for (i = 0; i < n0; i++) {
             x->chg[i] |= x->ink[i];
+            if (painted && x->uni[i] != NO_PIX && x->uni[i] == x->uni0[i])
+                x->chg[i] = 0;          /* as it was */
+        }
         if (!x->full) {
             x->npr = ed_tile_rects(x->chg, x->w, x->h, x->pr, MAXR - 2);
             if (x->npr == 1 && x->pr[2] == x->w && x->pr[3] == x->h)
@@ -1461,6 +1848,9 @@ static void xw_close(ed_backend *b)
         XFreeFont(x->dpy, x->font);
     XFreePixmap(x->dpy, x->dots);
     XFreeGC(x->dpy, x->gc);
+    if (x->egc != NULL)
+        XFreeGC(x->dpy, x->egc);
+    ed_pt_free(x->pnt);
     ed_free(x->cl[0]);
     ed_free(x->cl[1]);
     ed_free(x->pt);
@@ -1535,6 +1925,7 @@ ed_backend *ed_xw_create(Display *dpy, Window win, int depth,
     x->b.resize = xw_resize;
     x->b.part = xw_part;
     x->b.again = xw_again;
+    x->b.quick = xw_quick;
     x->b.begin = xw_begin;
     x->b.faces = xw_faces;
     x->b.polys = xw_polys;

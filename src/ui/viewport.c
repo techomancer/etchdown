@@ -49,6 +49,12 @@
 #define ANIM_MS    400.0        /* menu camera moves (UX_SPEC 3.2) */
 #define ANIM_SLOW  100.0        /* frames slower than this: jump instead */
 #define LOD_BUDGET 80.0         /* ms per navigation frame */
+#define LOD_QUICK  (-1)         /* a quick frame (ed_backend.quick) */
+#define QUICK_FROM 25.0         /* ... where a whole one takes longer */
+#define QUICK_WAIT 20           /* ... where one was not possible: frames
+                                   until the next try */
+#define QUICK_RETRY 60.0        /* ... where they were too slow: this
+                                   many times their cost in budgets */
 #define LOD_RETRY  15.0         /* a level that was too slow is tried again:
                                    1/15 of the time goes into that */
 #define APERTURE   5.0          /* pick radius, pixels */
@@ -117,6 +123,9 @@ struct ed_viewport {
     double        ms_l[ED_LOD_MAX + 1];  /* ... the last one */
     int           skip[ED_LOD_MAX + 1];  /* frames it was too slow for */
     double        ms_e, ms_el;  /* the same of this edit's frames */
+    double        ms_q, ms_ql;  /* ... of quick frames (backend.h) */
+    int           noq;          /* no quick frame for this many frames */
+    double        qfrom;        /* QUICK_FROM */
     int           nedit;
     double        budget;       /* LOD_BUDGET */
     int           trace;        /* tell of each frame (a test) */
@@ -124,6 +133,8 @@ struct ed_viewport {
     int           lod_now;
     int           need_full;
     int           ewire;        /* the last frame: Wireframe, an edit */
+    int           nofig;        /* the view moves, frames are slow: without
+                                   the scale figure until it stops */
     XtWorkProcId  work;
 
     ed_camera     hist[HIST_MAX];
@@ -136,6 +147,7 @@ struct ed_viewport {
 
     int           spinning;
     XtIntervalId  timer;
+    XtWorkProcId  twork;        /* ... or at once: frames are slow */
     double        last_t;
 
     int           show_fps;
@@ -355,6 +367,8 @@ static void forget_times(ed_viewport *vp)
 
     for (i = 0; i <= ED_LOD_MAX; i++)
         vp->ms_t[i] = vp->ms_l[i] = 0.0;
+    vp->ms_q = vp->ms_ql = 0.0;
+    vp->noq = 0;
 }
 
 /* A tool changes the model as the mouse moves (an operation is open:
@@ -371,13 +385,16 @@ static int edit_wire(ed_viewport *vp)
            (vp->nopart ? vp->ms_t[0] : vp->ms_e) > vp->budget;
 }
 
-/* Draw one frame.  Returns 0 if it was interrupted. */
+/* Draw one frame.  Returns 0 if it was interrupted, -1 if lod is
+   LOD_QUICK and there is none of this view (nothing is drawn). */
 static int render(ed_viewport *vp, int lod, int interruptible)
 {
     ed_backend *be = vp->be;
     ed_bg bg;
+    ed_style st = vp->style;
     double t0 = ed_time_ms(), t1, dt;
     int i, style = vp->app->face_style, slod = lod, ew = 0, part = 0;
+    int quick = lod == LOD_QUICK;
 
     if (!vp->app->model.un.open) {
         vp->ms_e = vp->ms_el = 0.0;
@@ -399,15 +416,19 @@ static int render(ed_viewport *vp, int lod, int interruptible)
         style = ED_STYLE_WIRE;      /* not a time for ms_t[0] */
         ew = 1;
     }
-    ed_scn_build(&vp->scn, &vp->cam, &vp->style,
-                 style == ED_STYLE_WIRE ? slod : 0, &bg);
+    if (vp->nofig)
+        st.figure = 0;
+    ed_scn_build(&vp->scn, &vp->cam, &st, style == ED_STYLE_WIRE ? slod : 0,
+                 &bg);
     be->interruptible = interruptible;
     be->style = style;
     be->xray = vp->app->xray;
     be->backedges = vp->app->backedges;
     be->lod = slod;
     be->standin = style != vp->app->face_style;
-    if (style != ED_STYLE_WIRE && lod == 0)
+    if (quick && !be->quick(be, &vp->cam, &vp->ms.allf))
+        return -1;
+    if (style != ED_STYLE_WIRE && lod == 0 && !vp->nofig)
         part = only_part(vp);
     vp->seen = vp->slid = 0;
     be->begin(be, &vp->cam, &bg);
@@ -422,15 +443,18 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     be->present(be);
     dt = ed_time_ms() - t0;
     vp->last_ms = dt;
-    if (!ew && !part)
+    if (quick)
+        took(&vp->ms_q, &vp->ms_ql, dt);
+    else if (!ew && !part)
         took(&vp->ms_t[lod], &vp->ms_l[lod], dt);
     if (vp->trace)
-        fprintf(stderr, "frame: level %d%s%s, %.1f ms (model %.1f), "
-                "%d %d %d %d\n", lod, ew ? ", edit wire" : "",
-                part ? ", part" : "", dt, t1 - t0, vp->chg[0], vp->chg[1],
-                vp->chg[2], vp->chg[3]);
-    vp->skip[lod] = 0;
-    if (style != ED_STYLE_WIRE && lod == 0) {
+        fprintf(stderr, "frame: level %d%s%s%s, %.1f ms (model %.1f), "
+                "%d %d %d %d\n", lod, quick ? ", quick" : "",
+                ew ? ", edit wire" : "", part ? ", part" : "", dt, t1 - t0,
+                vp->chg[0], vp->chg[1], vp->chg[2], vp->chg[3]);
+    if (!quick)
+        vp->skip[lod] = 0;
+    if (style != ED_STYLE_WIRE && lod == 0 && !vp->nofig) {
         vp->seen = 1;
         vp->scam = vp->cam;
         vp->sstyle = vp->style;
@@ -450,7 +474,7 @@ static int render(ed_viewport *vp, int lod, int interruptible)
     }
     vp->lod_now = lod;
     vp->ewire = ew;
-    vp->need_full = lod > 0 || ew;
+    vp->need_full = lod != 0 || ew || vp->nofig;
     return 1;
 }
 
@@ -467,7 +491,7 @@ static void overlay_only(ed_viewport *vp)
     if (vp->be->redo) {
         vp->be->redo = 0;
         vp->seen = 0;
-        render(vp, vp->lod_now, 0);
+        render(vp, ED_MAX(vp->lod_now, 0), 0);
         return;
     }
     vp->be->present(vp->be);
@@ -498,6 +522,46 @@ static int next_lod(ed_viewport *vp)
     return n;
 }
 
+/* Is a quick frame the thing to draw while the view moves?  Where whole
+   ones are not fast, and quick ones are faster than those of level lod,
+   which is next without them, or nearly as fast as they need to be. */
+static int want_quick(ed_viewport *vp, int lod)
+{
+    if (!vp->lod_on || vp->be->quick == NULL ||
+        vp->app->face_style == ED_STYLE_WIRE ||
+        (lod == 0 && vp->ms_t[0] <= vp->qfrom))
+        return 0;
+    if (vp->noq > 0) {
+        vp->noq--;
+        return 0;
+    }
+    if (vp->ms_q > vp->ms_t[lod] && (lod == 0 || vp->ms_q > vp->budget)) {
+        vp->noq = (int)(QUICK_RETRY * ED_MIN(vp->ms_q / vp->budget, 20.0)) +
+                  QUICK_WAIT;
+        vp->ms_q = vp->ms_ql = 0.0;     /* then measured again */
+        return 0;
+    }
+    return 1;
+}
+
+/* A frame while the view moves: level lod if there is no quick one.
+   Where whole ones are not fast, the scale figure is gone until the view
+   stops: from the first to the last frame, whatever kind they are. */
+static void moving(ed_viewport *vp, int lod)
+{
+    int r;
+
+    if (vp->lod_on && (lod > 0 || vp->ms_t[0] > vp->qfrom))
+        vp->nofig = 1;
+    if (want_quick(vp, lod)) {
+        r = render(vp, LOD_QUICK, 0);
+        if (r >= 0)
+            return;
+        vp->noq = QUICK_WAIT;
+    }
+    render(vp, lod, 0);
+}
+
 /* A pan or zoom that is too slow to draw: the last picture moved or
    stretched to about where it belongs (View > Face Style > Slide Picture
    to Pan, Zoom).  Right is what lies as deep as the target.  0: draw a
@@ -512,6 +576,7 @@ static int slide_view(ed_viewport *vp)
 
     if (!a->nav_slide || !vp->lod_on || !vp->seen || vp->dirty ||
         vp->be->again == NULL || vp->ms_t[0] <= vp->budget ||
+        (want_quick(vp, nav_lod(vp)) && vp->ms_q <= vp->budget) ||
         vp->chg[0] < vp->chg[2] || a->face_style != vp->sface ||
         a->xray != vp->sxray || a->backedges != vp->sback ||
         memcmp(&vp->style, &vp->sstyle, sizeof vp->style) != 0)
@@ -556,6 +621,7 @@ static Boolean idle_full(XtPointer client)
         vp->work = 0;           /* whoever stops will ask again */
         return True;
     }
+    vp->nofig = 0;
     if (!render(vp, 0, 1))
         return False;           /* interrupted: again when idle */
     vp->work = 0;
@@ -572,7 +638,7 @@ static void request_full(ed_viewport *vp)
 static void moved(ed_viewport *vp)
 {
     if (!slide_view(vp))
-        render(vp, next_lod(vp), 0);
+        moving(vp, next_lod(vp));
     count_frame(vp);
     request_full(vp);
 }
@@ -768,9 +834,23 @@ void ed_vp_undo(ed_viewport *vp, int redo)
 
 static void tick(XtPointer client, XtIntervalId *id);
 
+static Boolean tick_now(XtPointer client)
+{
+    ((ed_viewport *)client)->twork = 0;
+    tick(client, NULL);
+    return True;
+}
+
+/* The next frame of a spin or animation.  Old systems round a timer up
+   to a clock tick or two (10 to 20 ms on HP-UX): when a frame takes
+   longer than that anyway, go on as soon as no event waits. */
 static void arm(ed_viewport *vp)
 {
-    if (vp->timer == 0 && (vp->spinning || vp->anim))
+    if (vp->timer != 0 || vp->twork != 0 || !(vp->spinning || vp->anim))
+        return;
+    if (vp->last_ms > TICK_MS)
+        vp->twork = XtAppAddWorkProc(vp->app->ctx, tick_now, (XtPointer)vp);
+    else
         vp->timer = XtAppAddTimeOut(vp->app->ctx, TICK_MS, tick,
                                     (XtPointer)vp);
 }
@@ -810,8 +890,8 @@ static void tick(XtPointer client, XtIntervalId *id)
         }
         if (!vp->anim)
             tool_refresh(vp);
-        render(vp, next_lod(vp), 0);
-        if (vp->ms_t[vp->lod_now] > ANIM_SLOW)
+        moving(vp, next_lod(vp));
+        if (vp->last_ms > ANIM_SLOW)
             vp->anim_t0 = now - ANIM_MS;        /* too slow: jump */
         if (!vp->anim)
             request_full(vp);
@@ -820,7 +900,7 @@ static void tick(XtPointer client, XtIntervalId *id)
         if (dt < 0.0 || dt > 250.0)
             dt = 250.0;
         ed_cam_orbit(&vp->cam, SPIN_RATE * dt / 1000.0, 0.0);
-        render(vp, 0, 0);
+        moving(vp, 0);
         count_frame(vp);
     }
     vp->last_t = now;
@@ -1401,6 +1481,9 @@ ed_viewport *ed_vp_create(ed_app *a)
     vp->budget = LOD_BUDGET;
     if (getenv("ETCHDOWN_BUDGET") != NULL)      /* (a test) */
         vp->budget = atof(getenv("ETCHDOWN_BUDGET"));
+    vp->qfrom = QUICK_FROM;
+    if (getenv("ETCHDOWN_QUICK") != NULL)       /* (a test) */
+        vp->qfrom = atof(getenv("ETCHDOWN_QUICK"));
     vp->trace = getenv("ETCHDOWN_TRACE") != NULL;
     ed_ms_init(&vp->ms);
     ed_ms_init(&vp->was);
@@ -1436,6 +1519,8 @@ void ed_vp_destroy(ed_viewport *vp)
 
     if (vp->timer != 0)
         XtRemoveTimeOut(vp->timer);
+    if (vp->twork != 0)
+        XtRemoveWorkProc(vp->twork);
     if (vp->work != 0)
         XtRemoveWorkProc(vp->work);
     if (vp->rest != 0)
@@ -1657,7 +1742,7 @@ static void motion(ed_viewport *vp, XEvent *ev)
     vp->lx = x;
     vp->ly = y;
     if (vp->nav == NAV_ORBIT || !slide_view(vp))
-        render(vp, next_lod(vp), 0);
+        moving(vp, next_lod(vp));
     count_frame(vp);
 }
 

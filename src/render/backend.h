@@ -4,6 +4,7 @@
  * now only r_xwire.c) holds the X code.
  *
  * One frame:
+ *   quick()    (if there is one) a plainer frame, fast: if it says yes
  *   part()     (if there is one) only a rectangle of the last frame
  *              changed: draw that
  *   begin()    clear the model layer to the sky and ground
@@ -162,6 +163,12 @@ struct ed_backend {
        it: quick, while the view moves.  The next thing to draw is a
        whole frame.  0: it can't.  NULL: no backend can. */
     int  (*again)(ed_backend *b, double s, double ox, double oy);
+    /* The next frame is wanted fast, while the view moves: may it look a
+       little plainer (one color a face)?  c is its camera, pb its only
+       faces() batch.  1: begin() .. compose() will draw that; pb stays
+       as it is until then.  0: it can't, or not this one.  NULL: no
+       backend can. */
+    int  (*quick)(ed_backend *b, const ed_camera *c, const ed_pbatch *pb);
     void (*begin)(ed_backend *b, const ed_camera *c, const ed_bg *bg);
     void (*faces)(ed_backend *b, const ed_pbatch *pb);
     void (*polys)(ed_backend *b, const ed_pbatch *pb);
