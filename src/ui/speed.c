@@ -352,7 +352,9 @@ void ed_speed_pick(ed_app *a, int again)
 {
     char dir[1024], file[1100], key[700], why[200];
     double ms[T_N];
-    int use[T_N], k, n = 0, best, saves;
+    int use[T_N], k, n = 0, best, saves, sd;
+    Visual *sv;
+    unsigned long st;
     FILE *f;
 
     for (k = T_GL; k < T_N; k++) {
@@ -363,6 +365,21 @@ void ed_speed_pick(ed_app *a, int again)
     }
     if (n == 0)
         return;
+    /* Where the SGI backend (render/r_sgi.h) shows OpenGL's picture,
+       with the overlays in the overlay planes, OpenGL is the one, if
+       the board draws (ed_og_visual, by the renderer): from the XL24
+       to VPro, real models draw several times faster than on the CPU.
+       The test's house is too small to show it, and a VPro's frames
+       wait for the screen's refresh. */
+    if (use[T_GL] && ed_vis_sgi(a->dpy, a->scr, &sv, &sd, &st) &&
+        ed_og_visual(a->dpy, a->scr, 2) != 0) {
+        if (a->verbose)
+            fprintf(stderr, "etchdown: OpenGL in the overlay planes' "
+                    "window: no speed test\n");
+        for (k = T_GL + 1; k < T_N; k++)
+            *mode_of(a, k) = ED_HW_OFF;
+        return;
+    }
     make_key(a, key, sizeof key);
     saves = ed_as_dir(dir, sizeof dir);
     if (saves)
