@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- etchdown: a window with the model's view, its axes and the banana
+     for scale.  48 pixel grid; rects and polygons only, so svg2fti.py
+     (ttr's tools/) makes the IRIX icon from it: irix/etchdown.fti.
+     The colours are etchdown's own (src/render/xcolor.c). -->
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <!-- the window: frame, title bar, close box -->
+  <rect x="2" y="3" width="44" height="42" fill="#5c6470"/>
+  <rect x="3" y="4" width="42" height="40" fill="#aab2be"/>
+  <rect x="4" y="5" width="40" height="6" fill="#3d5a8c"/>
+  <rect x="5" y="6" width="4" height="4" fill="#aab2be"/>
+  <!-- the view: sky and ground -->
+  <rect x="5" y="12" width="38" height="17" fill="#c8daea"/>
+  <rect x="5" y="29" width="38" height="13" fill="#b4ae9c"/>
+  <!-- the axes from the origin: red, green, blue -->
+  <rect x="13" y="35" width="29" height="1" fill="#cc0000"/>
+  <polygon points="13,35 14,35 8,29 7,29" fill="#00a000"/>
+  <rect x="13" y="13" width="1" height="23" fill="#0000cc"/>
+  <!-- the banana for scale, standing on its tip -->
+  <polygon points="24.8,14.8 27.2,15.7 29.1,17.3 30.6,19.4 31.7,21.8 32.2,24.4 32.1,27 31.5,29.6 30.4,32 28.9,34 26.9,35.7 24.7,36.8 22.1,37.1 21.8,36.5 22.9,34.5 23.8,32.8 24.5,31.1 25,29.5 25.4,27.8 25.7,26.2 25.8,24.6 25.8,22.9 25.7,21.2 25.4,19.4 24.9,17.5 24.4,15.3" fill="#f4dc78"/>
+  <polygon points="24.6,15 26.1,16.6 27.3,18.4 28.2,20.3 28.7,22.4 29,24.5 28.9,26.6 28.5,28.7 27.7,30.7 26.7,32.6 25.3,34.2 23.8,35.7 22,36.8 21.8,36.5 22.9,34.5 23.8,32.8 24.5,31.1 25,29.5 25.4,27.8 25.7,26.2 25.8,24.6 25.8,22.9 25.7,21.2 25.4,19.4 24.9,17.5 24.4,15.3" fill="#c9a84a"/>
+  <polygon points="23.6,15.8 22.4,13 24,12.2 25.8,15.2" fill="#a88a5c"/>
+  <polygon points="20.8,36.4 22.8,35.9 21.6,38" fill="#a88a5c"/>
+</svg>

@@ -1,0 +1,3 @@
+f 0755 root sys usr/bin/etchdown usr/bin/etchdown etchdown.sw.base tag(0x45544348) exitop("iconbookedit -add \"Category:File Name:/usr/bin/etchdown\" -syspage Applications") removeop("iconbookedit -remove \"Category:File Name:/usr/bin/etchdown\" -syspage Applications")
+f 0644 root sys usr/lib/filetype/local/etchdown.ftr usr/lib/filetype/local/etchdown.ftr etchdown.sw.base exitop("cd $rbase/usr/lib/filetype && make") removeop("cd $rbase/usr/lib/filetype && make")
+f 0644 root sys usr/lib/filetype/local/iconlib/etchdown.fti usr/lib/filetype/local/iconlib/etchdown.fti etchdown.sw.base

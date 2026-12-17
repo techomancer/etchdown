@@ -28,6 +28,7 @@ IRIX 5.3
 | Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.
+For IRIX 6.5 there is an inst package, `etchdown-<version>.tardist` (`make irix6dist`): it installs `/usr/bin/etchdown` with its desktop icon, on the Icon Catalog's Applications page.
 
 ## FAQ
 

@@ -1,0 +1,10 @@
+TYPE EtchDownExecutable
+    MATCH       tag == 0x45544348;
+    LEGEND      EtchDown 3D modeller
+    SUPERTYPE   Executable
+    CMD OPEN    $LEADER $REST
+    CMD ALTOPEN launch -c $LEADER
+    CMD DROP    $TARGET $SELECTED
+    ICON        {
+        include("iconlib/etchdown.fti");
+    }
