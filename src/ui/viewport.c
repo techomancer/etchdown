@@ -153,6 +153,7 @@ struct ed_viewport {
     int           spinning;
     XtIntervalId  timer;
     XtWorkProcId  twork;        /* ... or at once: frames are slow */
+    XtIntervalId  settle;       /* a new size, acted on once it holds */
     double        last_t;
 
     int           show_fps;
@@ -1586,6 +1587,8 @@ void ed_vp_destroy(ed_viewport *vp)
         XtRemoveWorkProc(vp->prep);
     if (vp->rest != 0)
         XtRemoveTimeOut(vp->rest);
+    if (vp->settle != 0)
+        XtRemoveTimeOut(vp->settle);
     vp->be->close(vp->be);
     if (vp->app->verbose)
         fprintf(stderr, "etchdown: %d colors for materials%s\n",
@@ -1606,19 +1609,51 @@ int ed_vp_owns(ed_viewport *vp, Window w)
     return w == vp->win;
 }
 
+/* How long a new size must hold before the picture is drawn for it.
+   A window manager sends a size for each step of a drag; a frame for
+   each of them only makes the drag lag. */
+#define SETTLE_MS 180
+
+static void settled(XtPointer client, XtIntervalId *id)
+{
+    ed_viewport *vp = (ed_viewport *)client;
+    int w, h;
+
+    ED_UNUSED(id);
+    vp->settle = 0;
+    da_size(vp, &w, &h);
+    if (w == vp->w && h == vp->h) {
+        if (vp->be->stale) {        /* exposures held back meanwhile */
+            vp->be->stale = 0;
+            vp->seen = 0;
+            vp->need_full = 1;
+            request_full(vp);
+        }
+        return;
+    }
+    vp->w = w;
+    vp->h = h;
+    vp->be->resize(vp->be, w, h);
+    vp->be->stale = 0;
+    tool_refresh(vp);
+    render(vp, 0, 0);
+}
+
+/* The window follows the drawing area at once; the backend, which
+   keeps the old picture meanwhile, once the size holds. */
 void ed_vp_resize(ed_viewport *vp)
 {
     int w, h;
 
     da_size(vp, &w, &h);
+    XResizeWindow(vp->app->dpy, vp->win, (unsigned int)w, (unsigned int)h);
+    if (vp->settle != 0)
+        XtRemoveTimeOut(vp->settle);
+    vp->settle = 0;
     if (w == vp->w && h == vp->h)
         return;
-    vp->w = w;
-    vp->h = h;
-    XResizeWindow(vp->app->dpy, vp->win, (unsigned int)w, (unsigned int)h);
-    vp->be->resize(vp->be, w, h);
-    tool_refresh(vp);
-    render(vp, 0, 0);
+    vp->settle = XtAppAddTimeOut(vp->app->ctx, SETTLE_MS, settled,
+                                 (XtPointer)vp);
 }
 
 /* ---- mouse --------------------------------------------------------- */
@@ -1857,7 +1892,7 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
     case Expose:
         vp->be->expose(vp->be, ev->xexpose.x, ev->xexpose.y,
                        ev->xexpose.width, ev->xexpose.height);
-        if (vp->be->stale) {
+        if (vp->be->stale && vp->settle == 0) {
             vp->be->stale = 0;      /* a frame again, when idle */
             vp->seen = 0;
             vp->need_full = 1;
