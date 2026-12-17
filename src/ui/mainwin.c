@@ -479,29 +479,46 @@ static void add_item(Widget menu, const char *name)
    button grab Motif puts on a popup's parent does not take the
    viewport's right button. */
 static Widget popup;            /* the context menu */
-static int posted;
 
-static void unmap_cb(Widget w, XtPointer client, XtPointer call)
+/* A button event in the viewport, which is no widget: a menu that is up
+   gets it first.  Motif's menus hold the pointer with a grab that stops
+   at each button event until the menu has seen it: without this the
+   mouse is dead on the whole screen, until Escape.  Xt gives an event of
+   an unknown window to the menu on top; with no menu up it only notes
+   the time.  A click that closes a menu does no more than that, but
+   Motif has the server send the press again (the same button and time):
+   that one and the release are dropped too.  Returns 1 if the viewport
+   is not to see the event. */
+int ed_menu_took(XEvent *ev)
 {
-    ED_UNUSED(w);
-    ED_UNUSED(client);
-    ED_UNUSED(call);
-    posted = 0;
-}
+    static unsigned int button;         /* of the press a menu took */
+    static Time when;
+    XButtonEvent *be = &ev->xbutton;
+    int took, mine;
 
-/* The viewport's events bypass Xt, so a click there never reaches the
-   menu, which then stays up while Xt holds every other widget: the app
-   looks frozen.  app.c calls this for each button press in the viewport:
-   with the menu up, the click only closes it (as a click elsewhere
-   does).  Returns 1 if it did. */
-int ed_ctx_menu_close(ed_app *a)
-{
-    ED_UNUSED(a);
-    if (!posted || popup == NULL)
+    if (ev->type != ButtonPress && ev->type != ButtonRelease)
         return 0;
-    posted = 0;
-    XtUnmanageChild(popup);
-    return 1;
+    took = XtDispatchEvent(ev) ? 1 : 0;
+    if (ev->type == ButtonPress && popup != NULL && XtIsManaged(popup)) {
+        /* Motif 1.1: the context menu knows only the right button */
+        XtUnmanageChild(popup);
+        took = 1;
+    }
+    mine = button != 0 && be->button == button;
+    if (ev->type == ButtonRelease) {
+        if (mine)
+            button = 0;
+        return took || mine;
+    }
+    if (took) {
+        button = be->button;
+        when = be->time;
+        return 1;
+    }
+    if (mine && be->time == when)
+        return 1;
+    button = 0;
+    return 0;
 }
 
 void ed_ctx_menu(ed_app *a, XEvent *ev)
@@ -511,7 +528,6 @@ void ed_ctx_menu(ed_app *a, XEvent *ev)
 
     if (popup == NULL) {
         popup = XmCreatePopupMenu(a->hint, "contextMenu", NULL, 0);
-        XtAddCallback(popup, XmNunmapCallback, unmap_cb, NULL);
         cur = popup;
         for (p = ed_ctx_layout; *p != NULL; p++)
             if (strcmp(*p, "-") == 0)
@@ -524,14 +540,10 @@ void ed_ctx_menu(ed_app *a, XEvent *ev)
                 add_item(cur, *p);
     }
     ed_menus_refresh(a);
-    /* The viewport's events bypass Xt, so Xt does not know this event's
-       time; the menu's pointer grab uses Xt's last time and fails when
-       that is older than the button.  Dispatching it tells Xt (no widget
-       owns the viewport window, so nothing else happens). */
-    XtDispatchEvent(ev);
+    /* The menu's pointer grab uses Xt's last time and fails when that is
+       older than the button: ed_menu_took() has told Xt this one's. */
     XmMenuPosition(popup, &ev->xbutton);
     XtManageChild(popup);
-    posted = 1;
 }
 
 /* ed_menu_layout: a menu name, its items ("-" a separator, ">name" a

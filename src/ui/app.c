@@ -978,20 +978,12 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
 void ed_app_run(ed_app *a)
 {
     XEvent ev;
-    int swallow = 0;
 
     while (!a->quit) {
         XtAppNextEvent(a->ctx, &ev);
         if (a->vp != NULL && ed_vp_owns(a->vp, ev.xany.window)) {
-            if (ev.type == ButtonPress && ed_ctx_menu_close(a)) {
-                swallow = 1;    /* and its release */
-                continue;
-            }
-            if (ev.type == ButtonRelease && swallow) {
-                swallow = 0;
-                continue;
-            }
-            ed_vp_event(a->vp, &ev);
+            if (!ed_menu_took(&ev))
+                ed_vp_event(a->vp, &ev);
         } else {
             XtDispatchEvent(&ev);
         }

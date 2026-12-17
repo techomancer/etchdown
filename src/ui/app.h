@@ -224,6 +224,7 @@ extern const char *const ed_ctx_layout[];
 
 /* mainwin.c: the context menu at the pointer of a button press */
 void ed_ctx_menu(ed_app *a, XEvent *ev);
-int  ed_ctx_menu_close(ed_app *a);     /* 1: it was up */
+/* a button event in the viewport; 1: the menu that is up took it */
+int  ed_menu_took(XEvent *ev);
 
 #endif
