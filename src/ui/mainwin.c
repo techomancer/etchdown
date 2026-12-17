@@ -104,11 +104,30 @@ void ed_menus_refresh(ed_app *a)
     ed_toolbars_refresh(a);
 }
 
+/* The text of an XmString, or NULL; the caller XtFree()s it.  Motif 2's
+   XmStringGetLtoR on a label read back from a widget gives garbage in a
+   UTF-8 locale (Open Motif 2.3): XmStringUnparse reads every segment. */
+static char *xs_text(XmString xs)
+{
+    char *t = NULL;
+
+    if (xs == NULL)
+        return NULL;
+#if XmVersion >= 2000
+    t = (char *)XmStringUnparse(xs, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT,
+                                NULL, 0, XmOUTPUT_ALL);
+#else
+    if (!XmStringGetLtoR(xs, XmFONTLIST_DEFAULT_TAG, &t))
+        t = NULL;
+#endif
+    return t;
+}
+
 /* A command's menu label and key ("Push/Pull  (P)"), for tooltips. */
 void ed_menu_text(const ed_cmd *c, char *buf, size_t n)
 {
     XmString ls = NULL, as = NULL;
-    char *lt = NULL, *at = NULL;
+    char *lt, *at;
     Arg args[2];
     int i;
 
@@ -120,11 +139,11 @@ void ed_menu_text(const ed_cmd *c, char *buf, size_t n)
     XtSetArg(args[0], XmNlabelString, &ls);
     XtSetArg(args[1], XmNacceleratorText, &as);
     XtGetValues(items[i].w, args, 2);
-    if (ls != NULL && XmStringGetLtoR(ls, XmFONTLIST_DEFAULT_TAG, &lt) &&
-        lt != NULL)
+    lt = xs_text(ls);
+    at = xs_text(as);
+    if (lt != NULL && lt[0] != '\0')
         ed_strlcpy(buf, lt, n);
-    if (as != NULL && XmStringGetLtoR(as, XmFONTLIST_DEFAULT_TAG, &at) &&
-        at != NULL && at[0] != '\0')
+    if (at != NULL && at[0] != '\0')
         ed_snprintf(buf + strlen(buf), n - strlen(buf), "  (%s)", at);
     if (lt != NULL)
         XtFree(lt);
