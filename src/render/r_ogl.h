@@ -32,7 +32,8 @@ typedef struct ed_ogl ed_ogl;
 
 /* A visual on screen scr for an OpenGL viewport (TrueColor, a back
    buffer and a depth buffer, the deepest); 0: none (no GLX, or with
-   hard set, OpenGL draws on the CPU there: see ed_og_soft). */
+   hard 1, OpenGL draws on the CPU there; with hard 2, all of it on
+   the CPU: see ed_og_soft). */
 VisualID ed_og_visual(Display *dpy, int scr, int hard);
 
 /* OpenGL for window win (of visual vis); NULL if it can't draw there,
@@ -43,14 +44,21 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
 /* "OpenGL 1.1 (renderer)": for Help > About. */
 const char *ed_og_name(const ed_ogl *g);
 
-/* 1: OpenGL draws on the CPU here (Mesa's software renderers, the
-   Indy's XL), no faster than r_soft.c. */
+/* Not 0: OpenGL draws on the CPU here, no faster than r_soft.c when
+   the picture is read back.  1: all of it (Mesa's software renderers,
+   the Indy's XL8); 2: all but the spans, on the Indy's XL24, which
+   r_sgi.c takes. */
 int ed_og_soft(const ed_ogl *g);
 
 /* 1: end() shows the frames in the window (the buffers swap), as
    reading them back is slow here; 0: it reads them into an image.  It
    changes only in end(). */
 int ed_og_shows(const ed_ogl *g);
+
+/* Show the frames from now on, as where reading back is slow (r_sgi.c:
+   the overlays are in the overlay planes), dithered on visuals of fewer
+   than 8 bits a color.  Built with ED_HAVE_OGL only. */
+void ed_og_show(ed_ogl *g);
 
 /* One frame: begin(), the sky and ground in bands of rows y0 .. y1 - 1
    (0xRRGGBB), the batches, end().  A frame that stops early (new input)

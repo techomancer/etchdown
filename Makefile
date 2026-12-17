@@ -24,6 +24,7 @@
 #   make irix5gl    the same, with IRIS GL faces
 #   make irix6      IRIX 6.x, MIPSpro cc
 #   make irix6gl    the same, with OpenGL faces
+#   make irix6dist  irix6gl, then its inst package, etchdown-<v>.tardist
 #   make osf1       OSF/1, Digital UNIX, Tru64 (Alpha), DEC cc
 #   make sunos4     SunOS 4.1, gcc, X11R6.3 and LessTif (config/sunos4.mk)
 #   make solaris2   Solaris 7 and later (SPARC), gcc, CDE Motif
@@ -47,7 +48,7 @@ all:
 	@echo "                  aix3 aix3gl aix3igl aix4 aix4gl aix4igl"
 	@echo "                  aix53 aix53gl"
 	@echo "                  irix4 irix4gl irix5 irix5gl"
-	@echo "                  irix6 irix6gl"
+	@echo "                  irix6 irix6gl irix6dist"
 	@echo "                  sunos4 solaris2 solaris2gl"
 	@echo "                  osf1 irix3 linux darwin"
 	@echo "       make test          (after a platform build)"
@@ -80,6 +81,9 @@ irix6gl:
 	cat config/irix6.mk config/irixgl.mk config/rules.mk > build.mk
 	$(MAKE) -f build.mk all
 
+irix6dist: irix6gl
+	sh irix/dist.sh
+
 irix4gl irix5gl:
 	cat config/`basename $@ gl`.mk config/irisgl.mk config/rules.mk \
 	    > build.mk
@@ -109,4 +113,4 @@ test:
 
 clean:
 	$(MAKE) -f config/rules.mk clean
-	rm -f build.mk
+	rm -f build.mk etchdown-*.tardist

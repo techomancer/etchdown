@@ -37,8 +37,10 @@
 #include "render/testscn.h"
 #include "render/xcolor.h"
 #include "render/r_xwire.h"
+#include "render/r_sgi.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
+#include "ui/visual.h"
 
 #define ORBIT_RATE 0.008        /* radians per pixel dragged */
 #define ZOOM_RATE  0.01         /* Ctrl+drag: e-fold per 100 pixels */
@@ -72,6 +74,8 @@ struct ed_viewport {
     int           w, h;
     ed_xpal       pal;
     ed_backend   *be;
+    ed_backend   *xw;           /* r_xwire.c's: be, or inside it */
+    int           sgib;         /* be is r_sgi.c's */
     ed_camera     cam;
 
     ed_msnap      ms;           /* the model, drawable */
@@ -1411,6 +1415,22 @@ static int vp_ask(ed_tctx *c, int what)
 
 /* ---- life cycle ---------------------------------------------------- */
 
+/* The SGI backend (r_sgi.h), where there is an overlay visual for it
+   (ed_vis_sgi); NULL if not, or if it can't draw here (why). */
+static ed_backend *sgi_backend(ed_viewport *vp, char *why, size_t n)
+{
+    ed_app *a = vp->app;
+    ed_sgovl ov;
+
+    if (!ed_vis_sgi(a->dpy, a->scr, &ov.visual, &ov.depth, &ov.tpix)) {
+        ed_strlcpy(why, "no overlay visual", n);
+        return NULL;
+    }
+    return ed_sg_create(a->dpy, vp->win, a->vis.depth, &vp->pal, vp->w,
+                        vp->h, a->res.tip_font, &ov, a->ogl == ED_HW_AUTO,
+                        why, n);
+}
+
 ed_viewport *ed_vp_create(ed_app *a)
 {
     static const unsigned int shapes[NCUR] = {
@@ -1419,7 +1439,7 @@ ed_viewport *ed_vp_create(ed_app *a)
     };
     ed_viewport *vp;
     XSetWindowAttributes swa;
-    Window wins[2];
+    Window wins[3];
     char why[80];
     int i;
 
@@ -1462,35 +1482,53 @@ ed_viewport *ed_vp_create(ed_app *a)
                 "sky %s\n", vp->pal.mono ? "mono" : "color",
                 vp->pal.ncells, vp->pal.nearest,
                 vp->pal.nsky ? "gradient" : "flat");
-    vp->be = ed_xw_create(a->dpy, vp->win, a->vis.depth, &vp->pal, vp->w,
-                          vp->h, a->res.tip_font);
-    vp->be->poll = poll_input;
-    vp->be->poll_arg = (XtPointer)vp;
     if (!vp->pal.mono && a->ogl != ED_HW_OFF) {
         why[0] = '\0';
-        i = ed_xw_use_ogl(vp->be, a->ogl == ED_HW_AUTO, why, sizeof why);
+        vp->be = sgi_backend(vp, why, sizeof why);
+        if (a->verbose && why[0] != '\0')
+            fprintf(stderr, "etchdown: SGI backend: %s\n", why);
+    }
+    if (vp->be != NULL) {
+        vp->sgib = 1;
+        vp->xw = ed_sg_xwire(vp->be);
+        wins[0] = ed_sg_overlay(vp->be);
+        wins[1] = vp->win;
+        wins[2] = XtWindow(a->top);
+        XSetWMColormapWindows(a->dpy, XtWindow(a->top), wins, 3);
+        if (a->verbose)
+            fprintf(stderr, "etchdown: faces: %s\n", ed_sg_name(vp->be));
+    } else {
+        vp->be = vp->xw = ed_xw_create(a->dpy, vp->win, a->vis.depth,
+                                       &vp->pal, vp->w, vp->h,
+                                       a->res.tip_font);
+    }
+    vp->be->poll = poll_input;
+    vp->be->poll_arg = (XtPointer)vp;
+    if (!vp->sgib && !vp->pal.mono && a->ogl != ED_HW_OFF) {
+        why[0] = '\0';
+        i = ed_xw_use_ogl(vp->xw, a->ogl == ED_HW_AUTO, why, sizeof why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
-                    i ? ed_xw_ogl(vp->be) : why);
+                    i ? ed_xw_ogl(vp->xw) : why);
     }
-    if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
+    if (!vp->sgib && !vp->pal.mono && ed_xw_ogl(vp->xw) == NULL &&
         (a->phigs == ED_HW_ON || (a->phigs == ED_HW_AUTO &&
                                   a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
-        i = ed_xw_use_phigs(vp->be, why, sizeof why);
+        i = ed_xw_use_phigs(vp->xw, why, sizeof why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
-                    i ? ed_xw_phigs(vp->be) : why);
+                    i ? ed_xw_phigs(vp->xw) : why);
     }
-    if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
-        ed_xw_phigs(vp->be) == NULL &&
+    if (!vp->sgib && !vp->pal.mono && ed_xw_ogl(vp->xw) == NULL &&
+        ed_xw_phigs(vp->xw) == NULL &&
         (a->pex == ED_HW_ON || (a->pex == ED_HW_AUTO &&
                                 a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
-        i = ed_xw_use_pex(vp->be, why, sizeof why);
+        i = ed_xw_use_pex(vp->xw, why, sizeof why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
-                    i ? ed_xw_pex(vp->be) : why);
+                    i ? ed_xw_pex(vp->xw) : why);
     }
 
     vp->style.axes = 1;
@@ -1845,16 +1883,16 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
 /* How the viewport draws, for Help > About. */
 void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
 {
-    const char *hw = ed_xw_ogl(vp->be);
+    const char *hw = vp->sgib ? ed_sg_name(vp->be) : ed_xw_ogl(vp->xw);
 
     if (hw == NULL)
-        hw = ed_xw_phigs(vp->be);
+        hw = ed_xw_phigs(vp->xw);
     if (hw == NULL)
-        hw = ed_xw_pex(vp->be);
+        hw = ed_xw_pex(vp->xw);
     if (hw != NULL) {
         ed_snprintf(buf, n, vp->app->res.about_hw, hw);
         return;
     }
     ed_snprintf(buf, n, vp->app->res.about_soft,
-                ed_xw_shm(vp->be) ? "MIT-SHM" : "XPutImage");
+                ed_xw_shm(vp->xw) ? "MIT-SHM" : "XPutImage");
 }

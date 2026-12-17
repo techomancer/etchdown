@@ -850,6 +850,17 @@ void ed_app_quit(ed_app *a)
     XFlush(a->dpy);
 }
 
+/* 1: the SGI backend (r_sgi.c) may show OpenGL's picture here, so the
+   XL24 will do for it (ed_og_visual's hard 2) */
+static int sgi_ok(Display *dpy, int scr)
+{
+    Visual *v;
+    int d;
+    unsigned long t;
+
+    return ed_vis_sgi(dpy, scr, &v, &d, &t);
+}
+
 /* usePex, useOpenGL, usePhigs: ED_HW_* */
 static int hw_mode(const char *s)
 {
@@ -921,7 +932,8 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     if (req == NULL && (a->res.speed_test || a->speedtest))
         ed_speed_pick(a, a->speedtest);
     if (req == NULL && a->ogl != ED_HW_OFF &&
-        (id = ed_og_visual(a->dpy, a->scr, a->ogl == ED_HW_AUTO)) != 0)
+        (id = ed_og_visual(a->dpy, a->scr, a->ogl != ED_HW_AUTO ? 0 :
+                           sgi_ok(a->dpy, a->scr) ? 2 : 1)) != 0)
         for_hw = "OpenGL";
     else if (req == NULL && a->phigs != ED_HW_OFF &&
              (id = ed_ph_visual(a->dpy, a->scr, a->phigs == ED_HW_AUTO

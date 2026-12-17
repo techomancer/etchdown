@@ -5,6 +5,7 @@ build.mk
 /edtest
 /edfuzz
 /eddrive
+*.tardist
 core
 # logs and NFS leftovers
 *.log

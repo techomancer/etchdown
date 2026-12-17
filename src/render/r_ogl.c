@@ -244,13 +244,19 @@ static const char *gls(GLenum what)
 }
 
 /* 1: the renderer r draws on the CPU: Mesa's software ones, IBM's
-   Softgraphics ("IBM SoftRaster"), and the Indy's XL (NEWPORT: the
-   board fills spans, the CPU does the rest, depth too) */
+   Softgraphics ("IBM SoftRaster"), and the Indy's XL8 (NEWPORT: the
+   board fills spans, the CPU does the rest, depth too); 2: the XL24
+   (NEWPORT 24), the same but with a 12-bit double-buffered RGB visual
+   and overlay planes, which r_sgi.c takes on IRIX 6.  Either way no
+   faster than r_soft.c when the picture is read back. */
 static int soft_renderer(const char *r)
 {
-    return strstr(r, "llvmpipe") != NULL || strstr(r, "softpipe") != NULL ||
-           strstr(r, "Soft") != NULL || strstr(r, "Mesa X11") != NULL ||
-           strncmp(r, "NEWPORT", 7) == 0;
+    if (strstr(r, "llvmpipe") != NULL || strstr(r, "softpipe") != NULL ||
+        strstr(r, "Soft") != NULL || strstr(r, "Mesa X11") != NULL)
+        return 1;
+    if (strncmp(r, "NEWPORT 24", 10) == 0)
+        return 2;
+    return strncmp(r, "NEWPORT", 7) == 0;
 }
 
 static int og_err;
@@ -263,15 +269,16 @@ static int trap(Display *dpy, XErrorEvent *ev)
     return 0;
 }
 
-/* 1: OpenGL in visual vi draws on the board: asked of a context on a
-   small window that is never shown */
-static int hard_visual(Display *dpy, int scr, XVisualInfo *vi)
+/* 1: OpenGL in visual vi draws on the board (with hard 2, the spans
+   at least: see soft_renderer): asked of a context on a small window
+   that is never shown */
+static int hard_visual(Display *dpy, int scr, XVisualInfo *vi, int hard)
 {
     int (*old)(Display *, XErrorEvent *);
     XSetWindowAttributes wa;
     GLXContext ctx;
     Window w;
-    int hard = 0;
+    int ok = 0;
 
     XSync(dpy, False);
     og_err = 0;
@@ -285,7 +292,8 @@ static int hard_visual(Display *dpy, int scr, XVisualInfo *vi)
     ctx = glXCreateContext(dpy, vi, NULL, True);
     XSync(dpy, False);
     if (!og_err && ctx != NULL && glXMakeCurrent(dpy, w, ctx)) {
-        hard = !soft_renderer(gls(GL_RENDERER));
+        ok = soft_renderer(gls(GL_RENDERER));
+        ok = ok == 0 || (ok == 2 && hard == 2);
         glXMakeCurrent(dpy, None, NULL);
     }
     if (ctx != NULL)
@@ -294,7 +302,7 @@ static int hard_visual(Display *dpy, int scr, XVisualInfo *vi)
     XFreeColormap(dpy, wa.colormap);
     XSync(dpy, False);
     XSetErrorHandler(old);
-    return hard;
+    return ok;
 }
 
 /* how well a visual of depth d fits: 24 bits best (our colors have 8
@@ -334,7 +342,7 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
         if (vi[i].visualid == id)
             best = i;
     id = 0;
-    if (best >= 0 && (!hard || hard_visual(dpy, scr, &vi[best])))
+    if (best >= 0 && (!hard || hard_visual(dpy, scr, &vi[best], hard)))
         id = vi[best].visualid;
     XFree((char *)vi);
     return id;
@@ -564,6 +572,12 @@ int ed_og_soft(const ed_ogl *g)
 int ed_og_shows(const ed_ogl *g)
 {
     return g->swap;
+}
+
+void ed_og_show(ed_ogl *g)
+{
+    g->swap = 1;
+    glEnable(GL_DITHER);
 }
 
 void ed_og_close(ed_ogl *g)

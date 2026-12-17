@@ -42,4 +42,11 @@ void ed_vis_choose(Display *dpy, int scr, const char *request,
 
 const char *ed_vis_class_name(int cls);
 
+/* The overlay visual for the SGI backend (render/r_sgi.h): the deepest
+   PseudoColor or GrayScale one in layer 1, of 4 planes or more, with a
+   transparent pixel (tpix).  0: none, or not an IRIX 6 build with
+   OpenGL, or ETCHDOWN_NOSGI is set: no SGI backend then. */
+int ed_vis_sgi(Display *dpy, int scr, Visual **vis, int *depth,
+               unsigned long *tpix);
+
 #endif
