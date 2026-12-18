@@ -40,12 +40,19 @@ typedef struct {
     int   *be[ED_LOD_MAX + 1];
     int    nbe[ED_LOD_MAX + 1];
 
-    ed_v3  axv[4];      /* origin, +red, +green, +blue ends */
+    ed_v3  axv[7];      /* origin, +red, +green, +blue ends, then where
+                           each meets the bed's box */
     ed_v3  axn[4];      /* origin, -red, -green, -blue ends */
-    int    axe[6];
+    int    axe[6];      /* the negative halves: 0 - i + 1 */
+    int    axpe[12];    /* the positive ones, cut at the bed's corner
+                           (the same pixels as the bed's edge there) */
+    int    naxp[3];
 
-    /* the printer bed: its box's 12 edges, then the grid's lines */
+    /* the printer bed: its box's 12 edges (the 3 on the axes first),
+       then the grid's lines; bedp: bedv for this frame, a little
+       farther from the eye, so that faces hide what lies on them */
     ed_v3 *bedv;
+    ed_v3 *bedp;
     int   *bede;
     int    nbedv, nbox, ngrid;
 

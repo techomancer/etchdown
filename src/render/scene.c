@@ -7,6 +7,8 @@
 #define AXIS_LEN  1.0e6         /* "infinite" axes, mm */
 #define SMALL     12            /* a part with more edges is complex */
 #define BIG       0.1           /* LOD 2 keeps parts this big (x model) */
+#define BED_BACK  0.004         /* the bed, this much farther from the eye
+                                   (of its distance) */
 
 /* The scale figure (UX_SPEC 4.4): a banana, flat, about 190 mm tall,
    standing on its tip and turned to the eye about the blue axis, like
@@ -169,6 +171,34 @@ static void free_lod(ed_scene *s)
     s->lodok = 0;
 }
 
+/* The positive axes, each in two at the bed's corner on it (x, y, z;
+   0: not cut) */
+static void axes_cut(ed_scene *s, double x, double y, double z)
+{
+    double at[3];
+    int i, k;
+
+    at[0] = x;
+    at[1] = y;
+    at[2] = z;
+    for (i = 0; i < 3; i++) {
+        s->axv[4 + i] = ed_v3_make(i == 0 ? x : 0.0, i == 1 ? y : 0.0,
+                                   i == 2 ? z : 0.0);
+        k = 4 * i;
+        if (at[i] > 0.0) {
+            s->axpe[k] = 0;
+            s->axpe[k + 1] = 4 + i;
+            s->axpe[k + 2] = 4 + i;
+            s->axpe[k + 3] = 1 + i;
+            s->naxp[i] = 2;
+        } else {
+            s->axpe[k] = 0;
+            s->axpe[k + 1] = 1 + i;
+            s->naxp[i] = 1;
+        }
+    }
+}
+
 void ed_scn_init(ed_scene *s)
 {
     int i;
@@ -193,7 +223,9 @@ void ed_scn_init(ed_scene *s)
         s->axe[2 * i] = 0;
         s->axe[2 * i + 1] = i + 1;
     }
+    axes_cut(s, 0.0, 0.0, 0.0);
     s->bedv = NULL;
+    s->bedp = NULL;
     s->bede = NULL;
     s->nbedv = s->nbox = s->ngrid = 0;
     s->fig.v = s->figv;
@@ -221,6 +253,7 @@ void ed_scn_free(ed_scene *s)
 {
     free_lod(s);
     ed_free(s->bedv);
+    ed_free(s->bedp);
     ed_free(s->bede);
     ed_scn_init(s);
 }
@@ -232,23 +265,28 @@ void ed_scn_set_bed(ed_scene *s, double x, double y, double z)
     int i, bit, n, k;
 
     ed_free(s->bedv);
+    ed_free(s->bedp);
     ed_free(s->bede);
     s->bedv = NULL;
+    s->bedp = NULL;
     s->bede = NULL;
     s->nbedv = s->nbox = s->ngrid = 0;
+    axes_cut(s, 0.0, 0.0, 0.0);
     if (!(x > 0.0 && y > 0.0 && z > 0.0))
         return;
+    axes_cut(s, x, y, z);
     while (x / step > 100.0 || y / step > 100.0)
         step *= 10.0;
     /* the lines inside the box, each way */
     n = (int)ceil(x / step - 1e-9) - 1 + (int)ceil(y / step - 1e-9) - 1;
     s->bedv = (ed_v3 *)ed_malloc((8 + 2 * n) * sizeof(ed_v3));
+    s->bedp = (ed_v3 *)ed_malloc((8 + 2 * n) * sizeof(ed_v3));
     s->bede = (int *)ed_malloc((24 + 2 * n) * sizeof(int));
     b.lo = ed_v3_make(0.0, 0.0, 0.0);
     b.hi = ed_v3_make(x, y, z);
     for (i = 0; i < 8; i++)
         s->bedv[s->nbedv++] = ed_box_corner(&b, i);
-    k = 0;
+    k = 0;                      /* corner 0's three first: on the axes */
     for (i = 0; i < 8; i++)
         for (bit = 1; bit <= 4; bit <<= 1)
             if (!(i & bit)) {
@@ -357,6 +395,21 @@ static void batch(ed_scene *s, const ed_v3 *v, int nv, const int *e, int ne,
     b->key = 0;
 }
 
+/* The bed for this frame, BED_BACK farther from the eye on the same
+   pixels: a line of it in a face's plane is then behind the face, not
+   at its depth (where faces and lines take turns: dashes). */
+static void bed_back(ed_scene *s, const ed_camera *c)
+{
+    ed_v3 d = ed_v3_scale(c->fwd, BED_BACK * c->dist);
+    int i;
+
+    for (i = 0; i < s->nbedv; i++)
+        s->bedp[i] = c->ortho ? ed_v3_add(s->bedv[i], d)
+                   : ed_v3_add(c->eye,
+                               ed_v3_scale(ed_v3_sub(s->bedv[i], c->eye),
+                                           1.0 + BED_BACK));
+}
+
 void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
                   int lod, ed_bg *bg)
 {
@@ -369,17 +422,20 @@ void ed_scn_build(ed_scene *s, const ed_camera *c, const ed_style *st,
     int k, before;
 
     s->nb = 0;
-    /* the bed under the axes: they run along its edges */
+    /* the bed under the axes; where they run along its edges, the axes
+       alone */
     if (st->bed && s->nbox > 0) {
-        batch(s, s->bedv, s->nbedv, s->bede, s->nbox, ED_COL_BED,
-              ED_DASH_SOLID);
-        batch(s, s->bedv, s->nbedv, s->bede + 2 * s->nbox, s->ngrid,
+        bed_back(s, c);
+        k = st->axes ? 3 : 0;
+        batch(s, s->bedp, s->nbedv, s->bede + 2 * k, s->nbox - k,
+              ED_COL_BED, ED_DASH_SOLID);
+        batch(s, s->bedp, s->nbedv, s->bede + 2 * s->nbox, s->ngrid,
               ED_COL_BEDGRID, st->mono ? ED_DASH_DOT : ED_DASH_SOLID);
     }
     if (st->axes)
         for (k = 0; k < 3; k++) {
-            batch(s, s->axv, 4, &s->axe[2 * k], 1, ED_COL_RED + k,
-                  st->mono ? mono_dash[k] : ED_DASH_SOLID);
+            batch(s, s->axv, 7, &s->axpe[4 * k], s->naxp[k],
+                  ED_COL_RED + k, st->mono ? mono_dash[k] : ED_DASH_SOLID);
             batch(s, s->axn, 4, &s->axe[2 * k], 1, ED_COL_RED + k,
                   ED_DASH_DOT);
         }
