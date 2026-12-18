@@ -14,10 +14,10 @@
  * refreshed from it.
  *
  * Keyboard (ARCHITECTURE 8.3): the Measurements box keeps the focus, so
- * typing goes there.  While it holds no text of the user's, a letter or
- * Space is a tool key, the arrows lock inference axes and Delete erases
- * the selection; Enter gives the text to the tool, Esc clears it or
- * cancels the tool.
+ * typing goes there.  Bound keys run first (keys.c); while the box holds
+ * no text of the user's, that is also every plain key, and the arrows
+ * lock inference axes; Enter gives the text to the tool, Esc clears it
+ * or cancels the tool.
  */
 #include <ctype.h>
 #include <string.h>
@@ -48,10 +48,12 @@ typedef struct {
     Widget        w;
     const ed_cmd *c;
     char          label[80];    /* undo/redo: the label shown */
+    Widget        casc[2];      /* the menu's and submenu's cascades */
 } mitem;
 
 static mitem items[MAXITEMS];
 static int nitems;
+static Widget casc_now[2];      /* add_item's menu, while they are made */
 static ed_app *app;             /* Xt actions have no client data */
 
 static void set_tb(Widget tb, int on)
@@ -104,11 +106,30 @@ void ed_menus_refresh(ed_app *a)
     ed_toolbars_refresh(a);
 }
 
+/* The text of an XmString, or NULL; the caller XtFree()s it.  Motif 2's
+   XmStringGetLtoR on a label read back from a widget gives garbage in a
+   UTF-8 locale (Open Motif 2.3): XmStringUnparse reads every segment. */
+char *ed_xs_text(XmString xs)
+{
+    char *t = NULL;
+
+    if (xs == NULL)
+        return NULL;
+#if XmVersion >= 2000
+    t = (char *)XmStringUnparse(xs, NULL, XmCHARSET_TEXT, XmCHARSET_TEXT,
+                                NULL, 0, XmOUTPUT_ALL);
+#else
+    if (!XmStringGetLtoR(xs, XmFONTLIST_DEFAULT_TAG, &t))
+        t = NULL;
+#endif
+    return t;
+}
+
 /* A command's menu label and key ("Push/Pull  (P)"), for tooltips. */
 void ed_menu_text(const ed_cmd *c, char *buf, size_t n)
 {
     XmString ls = NULL, as = NULL;
-    char *lt = NULL, *at = NULL;
+    char *lt, *at;
     Arg args[2];
     int i;
 
@@ -120,11 +141,11 @@ void ed_menu_text(const ed_cmd *c, char *buf, size_t n)
     XtSetArg(args[0], XmNlabelString, &ls);
     XtSetArg(args[1], XmNacceleratorText, &as);
     XtGetValues(items[i].w, args, 2);
-    if (ls != NULL && XmStringGetLtoR(ls, XmFONTLIST_DEFAULT_TAG, &lt) &&
-        lt != NULL)
+    lt = ed_xs_text(ls);
+    at = ed_xs_text(as);
+    if (lt != NULL && lt[0] != '\0')
         ed_strlcpy(buf, lt, n);
-    if (as != NULL && XmStringGetLtoR(as, XmFONTLIST_DEFAULT_TAG, &at) &&
-        at != NULL && at[0] != '\0')
+    if (at != NULL && at[0] != '\0')
         ed_snprintf(buf + strlen(buf), n - strlen(buf), "  (%s)", at);
     if (lt != NULL)
         XtFree(lt);
@@ -134,6 +155,91 @@ void ed_menu_text(const ed_cmd *c, char *buf, size_t n)
         XmStringFree(ls);
     if (as != NULL)
         XmStringFree(as);
+}
+
+/* w's label, without a "..." at the end */
+static void label_of(Widget w, char *buf, size_t n)
+{
+    XmString ls = NULL;
+    Arg args[1];
+    char *t;
+    size_t l;
+
+    buf[0] = '\0';
+    XtSetArg(args[0], XmNlabelString, &ls);
+    XtGetValues(w, args, 1);
+    t = ed_xs_text(ls);
+    if (t != NULL) {
+        ed_strlcpy(buf, t, n);
+        XtFree(t);
+    }
+    if (ls != NULL)
+        XmStringFree(ls);
+    l = strlen(buf);
+    while (l > 0 && (buf[l - 1] == '.' || buf[l - 1] == ' '))
+        buf[--l] = '\0';
+}
+
+int ed_menu_path(const ed_cmd *c, char *buf, size_t n)
+{
+    char part[96];
+    int i, k;
+
+    for (i = 0; i < nitems && (items[i].c != c || items[i].casc[0] == NULL);
+         i++)
+        ;
+    if (i == nitems)
+        return 0;
+    buf[0] = '\0';
+    for (k = 0; k < 2; k++)
+        if (items[i].casc[k] != NULL) {
+            label_of(items[i].casc[k], part, sizeof part);
+            ed_snprintf(buf + strlen(buf), n - strlen(buf), "%s > ", part);
+        }
+    /* Undo's label changes ("Undo Line"): the word alone */
+    if (strcmp(c->name, "undo") == 0 || strcmp(c->name, "redo") == 0)
+        ed_strlcpy(part, c->name[0] == 'u' ? app->res.undo_none
+                                           : app->res.redo_none, sizeof part);
+    else
+        label_of(items[i].w, part, sizeof part);
+    ed_snprintf(buf + strlen(buf), n - strlen(buf), "%s", part);
+    return 1;
+}
+
+/* Each item's shortcut: its first key binding, else its first of any
+   kind ("3D Mouse Top"). */
+void ed_menus_keys(ed_app *a)
+{
+    const ed_combo *b, *show;
+    char text[80];
+    XmString s;
+    Arg args[1];
+    int i, act, k;
+
+    if (a->keys.b == NULL)
+        return;
+    for (i = 0; i < nitems; i++) {
+        act = ed_bind_action(items[i].c->name);
+        if (act < 0)
+            continue;
+        show = NULL;
+        for (k = 0; k < ED_BIND_SLOTS; k++) {
+            b = &ED_KM_AT(&a->keys, act, k);
+            if (b->src == ED_BS_KEY) {
+                show = b;
+                break;
+            }
+            if (b->src != ED_BS_NONE && show == NULL)
+                show = b;
+        }
+        text[0] = '\0';
+        if (show != NULL)
+            ed_combo_label(show, text, sizeof text);
+        s = XmStringCreateLocalized(text);
+        XtSetArg(args[0], XmNacceleratorText, s);
+        XtSetValues(items[i].w, args, 1);
+        XmStringFree(s);
+    }
 }
 
 static void item_cb(Widget w, XtPointer client, XtPointer call)
@@ -406,6 +512,7 @@ int ed_app_ask(ed_app *a, int what)
     static Widget dlg = NULL;
     XmString xs;
     Arg args[2];
+    XEvent ev;
 
     if (dlg == NULL) {
         XtSetArg(args[0], XmNdialogStyle, XmDIALOG_FULL_APPLICATION_MODAL);
@@ -420,10 +527,35 @@ int ed_app_ask(ed_app *a, int what)
     XmStringFree(xs);
     ask_answer = 0;
     XtManageChild(dlg);
-    while (ask_answer == 0)
-        XtAppProcessEvent(a->ctx, XtIMAll);
+    while (ask_answer == 0) {
+        XtAppNextEvent(a->ctx, &ev);
+        ed_app_modal_event(a, &ev, 0);
+    }
     XtUnmanageChild(dlg);
     return ask_answer == 1;
+}
+
+/* Menus up: keys are theirs then (mnemonics), not the key map's. */
+static int nposted;
+
+static void posted_cb(Widget w, XtPointer client, XtPointer call)
+{
+    ED_UNUSED(w);
+    ED_UNUSED(call);
+    nposted += client != NULL ? 1 : -1;
+    if (nposted < 0)
+        nposted = 0;
+}
+
+static void watch_menu(Widget menu)
+{
+    XtAddCallback(menu, XmNmapCallback, posted_cb, (XtPointer)1);
+    XtAddCallback(menu, XmNunmapCallback, posted_cb, NULL);
+}
+
+int ed_menu_posted(void)
+{
+    return nposted > 0;
 }
 
 /* Create a pulldown menu and its cascade button in the menu bar (or in
@@ -436,6 +568,7 @@ static Widget add_menu(Widget parent, const char *name, Widget *cascade_out)
 
     ed_snprintf(mname, sizeof mname, "%sMenu", name);
     menu = XmCreatePulldownMenu(parent, mname, NULL, 0);
+    watch_menu(menu);
     XtSetArg(args[0], XmNsubMenuId, menu);
     cascade = XmCreateCascadeButton(parent, (char *)name, args, 1);
     XtAddCallback(cascade, XmNcascadingCallback, cascading_cb, NULL);
@@ -471,6 +604,8 @@ static void add_item(Widget menu, const char *name)
     items[nitems].w = w;
     items[nitems].c = c;
     items[nitems].label[0] = '\0';
+    items[nitems].casc[0] = casc_now[0];
+    items[nitems].casc[1] = casc_now[1];
     nitems++;
 }
 
@@ -528,6 +663,7 @@ void ed_ctx_menu(ed_app *a, XEvent *ev)
 
     if (popup == NULL) {
         popup = XmCreatePopupMenu(a->hint, "contextMenu", NULL, 0);
+        watch_menu(popup);
         cur = popup;
         for (p = ed_ctx_layout; *p != NULL; p++)
             if (strcmp(*p, "-") == 0)
@@ -538,6 +674,7 @@ void ed_ctx_menu(ed_app *a, XEvent *ev)
                 cur = popup;
             else
                 add_item(cur, *p);
+        ed_menus_keys(a);
     }
     ed_menus_refresh(a);
     /* The menu's pointer grab uses Xt's last time and fails when that is
@@ -560,13 +697,17 @@ static Widget create_menubar(ed_app *a)
         if (strcmp(*p, "help") == 0)
             help = cascade;
         cur = menu;
+        casc_now[0] = cascade;
+        casc_now[1] = NULL;
         for (p++; *p != NULL; p++) {
             if (strcmp(*p, "-") == 0)
                 XtManageChild(XmCreateSeparator(cur, "sep", NULL, 0));
             else if ((*p)[0] == '>')
-                cur = add_menu(menu, *p + 1, NULL);
-            else if (strcmp(*p, "<") == 0)
+                cur = add_menu(menu, *p + 1, &casc_now[1]);
+            else if (strcmp(*p, "<") == 0) {
                 cur = menu;
+                casc_now[1] = NULL;
+            }
             else if (strcmp(*p, "*printers") == 0)
                 ed_printer_menu(a, cur);
             else
@@ -574,6 +715,7 @@ static Widget create_menubar(ed_app *a)
         }
         p++;
     }
+    casc_now[0] = casc_now[1] = NULL;      /* the context menu's: none */
     if (help != NULL) {
         XtSetArg(args[0], XmNmenuHelpWidget, help);
         XtSetValues(mb, args, 1);
@@ -613,14 +755,8 @@ static void vcb_set(ed_app *a, const char *text)
     a->vcb_prog = 0;
 }
 
-static void run_key(ed_app *a, int ch)
-{
-    if (ed_cmd_run(ed_cmd_key(ch)))
-        ed_menus_refresh(a);
-}
-
-/* With none of the user's text in the box, a letter or Space is a tool
-   key, not text. */
+/* With none of the user's text in the box, a letter or Space is a key
+   (keys.c ran it, if it is bound), not text. */
 static void vcb_verify(Widget w, XtPointer client, XtPointer call)
 {
     ed_app *a = (ed_app *)client;
@@ -634,7 +770,6 @@ static void vcb_verify(Widget w, XtPointer client, XtPointer call)
         ch = (unsigned char)cbs->text->ptr[0];
         if (isalpha(ch) || ch == ' ') {
             cbs->doit = False;
-            run_key(a, ch);
             return;
         }
     }
@@ -706,29 +841,15 @@ static void act_arrow(Widget w, XEvent *ev, String *params, Cardinal *np)
                            d == 'u' ? ED_TK_UP : ED_TK_DOWN);
 }
 
-static void act_delete(Widget w, XEvent *ev, String *params, Cardinal *np)
-{
-    ED_UNUSED(params);
-    ED_UNUSED(np);
-    if (app->vcb_user) {
-        XtCallActionProc(w, "delete-next-character", ev, NULL, 0);
-        return;
-    }
-    if (ed_cmd_run(ed_cmd_find("erase")))
-        ed_menus_refresh(app);
-}
-
 static XtActionsRec actions[] = {
-    { "edArrow", act_arrow },
-    { "edDelete", act_delete }
+    { "edArrow", act_arrow }
 };
 
 static char vcb_trans[] =
     "<Key>osfLeft: edArrow(l)\n"
     "<Key>osfRight: edArrow(r)\n"
     "<Key>osfUp: edArrow(u)\n"
-    "<Key>osfDown: edArrow(d)\n"
-    "<Key>osfDelete: edDelete()";
+    "<Key>osfDown: edArrow(d)";
 
 void ed_app_vcb(ed_app *a, int label, const char *text)
 {
@@ -807,6 +928,7 @@ void ed_mainwin_create(ed_app *a)
     app = a;
     XtAppAddActions(a->ctx, actions, XtNumber(actions));
     ed_cmds_init(a);
+    ed_keys_init(a);
     a->mainw = XmCreateMainWindow(a->top, "main", NULL, 0);
     mb = create_menubar(a);
     tb = ed_toolbar_top(a, a->mainw);
@@ -818,5 +940,7 @@ void ed_mainwin_create(ed_app *a)
     ed_toolbar_show(a, ED_TB_PALETTE, 1);
     XtSetArg(args[0], XmNmessageWindow, status);
     XtSetValues(a->mainw, args, 1);
+    ed_keys_install(a);
+    ed_menus_keys(a);
     XtManageChild(a->mainw);
 }

@@ -21,7 +21,8 @@ DOC_O  = src/doc/undo.o src/doc/model.o src/doc/outline.o \
          src/doc/material.o
 IO_O   = src/io/etd.o src/io/export.o src/io/autosave.o src/io/zip.o \
          src/io/stlin.o src/io/pcheck.o
-VCB_O  = src/vcb/parse.o src/vcb/format.o src/cmd/cmd.o src/cmd/icon.o
+VCB_O  = src/vcb/parse.o src/vcb/format.o src/cmd/cmd.o src/cmd/icon.o \
+         src/cmd/bind.o
 VIEW_O = src/view/camera.o src/view/nav.o src/view/pick.o \
          src/infer/infer.o
 SCN_O  = src/render/wmesh.o src/render/testscn.o src/render/scene.o \
@@ -42,14 +43,16 @@ UI_O   = src/ui/main.o src/ui/app.o src/ui/mainwin.o src/ui/cmdtab.o \
          src/ui/viewport.o src/ui/toolbar.o src/ui/files.o \
          src/ui/visual.o src/ui/probe.o src/ui/inspect.o src/ui/comps.o \
          src/ui/outln.o src/ui/tags.o src/ui/printer.o \
-         src/ui/matwin.o src/ui/speed.o
+         src/ui/matwin.o src/ui/speed.o src/ui/ndof.o src/ui/m3d.o \
+         src/ui/prefs.o src/ui/pages.o src/ui/keys.o \
+         src/ui/keyspage.o
 
 # CORE_O must never need X: the unit tests link it without X libraries.
 CORE_O = $(PORT_O) $(MATH_O) $(GEOM_O) $(DOC_O) $(IO_O) $(VCB_O) \
          $(VIEW_O) $(SCN_O) $(TOOL_O)
 APP_O  = $(CORE_O) $(REND_O) $(UI_O)
 TEST_O = tests/tmain.o tests/t_port.o tests/t_math.o tests/t_view.o \
-         tests/t_scene.o tests/t_geom.o tests/t_doc.o tests/t_vcb.o \
+         tests/t_scene.o tests/t_geom.o tests/t_doc.o tests/t_vcb.o tests/t_bind.o \
          tests/t_tool.o tests/t_model.o tests/t_group.o tests/t_icon.o \
          tests/t_soft.o tests/t_io.o tests/t_solid.o \
          tests/t_print.o tests/t_csg.o tests/t_mat.o tests/t_paint.o \
@@ -89,7 +92,7 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/doc/undo.h src/doc/model.h src/io/etd.h src/io/export.h \
        src/io/pcheck.h \
        src/io/autosave.h \
-       src/vcb/vcb.h src/cmd/cmd.h \
+       src/vcb/vcb.h src/cmd/cmd.h src/cmd/bind.h \
        src/cmd/icon.h src/ui/toolbar.h \
        src/view/camera.h src/view/nav.h src/view/pick.h \
        src/infer/infer.h src/tool/tool.h src/render/msnap.h \
@@ -101,7 +104,7 @@ HDRS = src/port/ed_types.h src/port/ed_port.h src/math/vec.h \
        src/render/r_phigs.h src/render/painter.h src/render/bsp.h \
        src/render/overlay.h \
        src/ui/app.h src/ui/viewport.h src/ui/visual.h src/ui/probe.h \
-       src/ui/speed.h \
+       src/ui/speed.h src/ui/ndof.h \
        tests/ed_test.h
 
 .SUFFIXES: .c .o

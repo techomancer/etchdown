@@ -52,6 +52,7 @@ void t_scene(void);
 void t_geom(void);
 void t_doc(void);
 void t_vcb(void);
+void t_bind(void);
 void t_tool(void);
 void t_model(void);
 void t_group(void);

@@ -16,6 +16,7 @@
 #include "port/ed_port.h"
 #include "render/r_pex.h"
 #include "render/r_ogl.h"
+#include "ui/ndof.h"
 #include "render/r_phigs.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
@@ -40,20 +41,12 @@ static String fallback[] = {
     "*menuBar.file.mnemonic: F",
     "*fileMenu.new.labelString: New",
     "*fileMenu.new.mnemonic: N",
-    "*fileMenu.new.accelerator: Ctrl<Key>n",
-    "*fileMenu.new.acceleratorText: Ctrl+N",
     "*fileMenu.open.labelString: Open...",
     "*fileMenu.open.mnemonic: O",
-    "*fileMenu.open.accelerator: Ctrl<Key>o",
-    "*fileMenu.open.acceleratorText: Ctrl+O",
     "*fileMenu.save.labelString: Save",
     "*fileMenu.save.mnemonic: S",
-    "*fileMenu.save.accelerator: Ctrl<Key>s",
-    "*fileMenu.save.acceleratorText: Ctrl+S",
     "*fileMenu.saveAs.labelString: Save As...",
     "*fileMenu.saveAs.mnemonic: A",
-    "*fileMenu.saveAs.accelerator: Ctrl Shift<Key>s",
-    "*fileMenu.saveAs.acceleratorText: Ctrl+Shift+S",
     "*fileMenu.import.labelString: Import",
     "*fileMenu.import.mnemonic: I",
     "*importMenu.importStl.labelString: STL...",
@@ -68,51 +61,31 @@ static String fallback[] = {
     "*exportMenu.exportObj.mnemonic: O",
     "*fileMenu.quit.labelString: Quit",
     "*fileMenu.quit.mnemonic: Q",
-    "*fileMenu.quit.accelerator: Ctrl<Key>q",
-    "*fileMenu.quit.acceleratorText: Ctrl+Q",
 
     "*menuBar.edit.labelString: Edit",
     "*menuBar.edit.mnemonic: E",
     "*editMenu.undo.labelString: Undo",
     "*editMenu.undo.mnemonic: U",
-    "*editMenu.undo.accelerator: Ctrl<Key>z",
-    "*editMenu.undo.acceleratorText: Ctrl+Z",
     "*editMenu.redo.labelString: Redo",
     "*editMenu.redo.mnemonic: R",
-    "*editMenu.redo.accelerator: Ctrl<Key>y",
-    "*editMenu.redo.acceleratorText: Ctrl+Y",
     "*editMenu.cut.labelString: Cut",
     "*editMenu.cut.mnemonic: t",
-    "*editMenu.cut.accelerator: Ctrl<Key>x",
-    "*editMenu.cut.acceleratorText: Ctrl+X",
     "*editMenu.copy.labelString: Copy",
     "*editMenu.copy.mnemonic: C",
-    "*editMenu.copy.accelerator: Ctrl<Key>c",
-    "*editMenu.copy.acceleratorText: Ctrl+C",
     "*editMenu.paste.labelString: Paste",
     "*editMenu.paste.mnemonic: P",
-    "*editMenu.paste.accelerator: Ctrl<Key>v",
-    "*editMenu.paste.acceleratorText: Ctrl+V",
     "*editMenu.pasteInPlace.labelString: Paste in Place",
     "*editMenu.pasteInPlace.mnemonic: i",
     "*editMenu.erase.labelString: Erase",
     "*editMenu.erase.mnemonic: E",
-    "*editMenu.erase.acceleratorText: Delete",
     "*editMenu.selectAll.labelString: Select All",
     "*editMenu.selectAll.mnemonic: A",
-    "*editMenu.selectAll.accelerator: Ctrl<Key>a",
-    "*editMenu.selectAll.acceleratorText: Ctrl+A",
     "*editMenu.selectNone.labelString: Select None",
     "*editMenu.selectNone.mnemonic: N",
-    "*editMenu.selectNone.accelerator: Ctrl<Key>t",
-    "*editMenu.selectNone.acceleratorText: Ctrl+T",
     "*editMenu.makeGroup.labelString: Make Group",
     "*editMenu.makeGroup.mnemonic: G",
-    "*editMenu.makeGroup.accelerator: Ctrl<Key>g",
-    "*editMenu.makeGroup.acceleratorText: Ctrl+G",
     "*editMenu.makeComponent.labelString: Make Component",
     "*editMenu.makeComponent.mnemonic: k",
-    "*editMenu.makeComponent.acceleratorText: G",
     "*editMenu.explode.labelString: Explode",
     "*editMenu.explode.mnemonic: x",
     "*editMenu.makeUnique.labelString: Make Unique",
@@ -175,7 +148,6 @@ static String fallback[] = {
     "*faceStyleMenu.xray.mnemonic: X",
     "*faceStyleMenu.backEdges.labelString: Back Edges",
     "*faceStyleMenu.backEdges.mnemonic: B",
-    "*faceStyleMenu.backEdges.acceleratorText: K",
     "*faceStyleMenu.wireMoving.labelString: Wireframe While Moving",
     "*faceStyleMenu.wireMoving.mnemonic: v",
     "*faceStyleMenu.slideMoving.labelString: Slide Picture to Pan, Zoom",
@@ -203,90 +175,60 @@ static String fallback[] = {
     "*cameraMenu.views.mnemonic: S",
     "*viewsMenu.iso.labelString: Iso",
     "*viewsMenu.iso.mnemonic: I",
-    "*viewsMenu.iso.accelerator: Ctrl<Key>1",
-    "*viewsMenu.iso.acceleratorText: Ctrl+1",
     "*viewsMenu.top.labelString: Top",
     "*viewsMenu.top.mnemonic: T",
-    "*viewsMenu.top.accelerator: Ctrl<Key>2",
-    "*viewsMenu.top.acceleratorText: Ctrl+2",
     "*viewsMenu.front.labelString: Front",
     "*viewsMenu.front.mnemonic: F",
-    "*viewsMenu.front.accelerator: Ctrl<Key>3",
-    "*viewsMenu.front.acceleratorText: Ctrl+3",
     "*viewsMenu.right.labelString: Right",
     "*viewsMenu.right.mnemonic: R",
-    "*viewsMenu.right.accelerator: Ctrl<Key>4",
-    "*viewsMenu.right.acceleratorText: Ctrl+4",
     "*viewsMenu.back.labelString: Back",
     "*viewsMenu.back.mnemonic: B",
-    "*viewsMenu.back.accelerator: Ctrl<Key>5",
-    "*viewsMenu.back.acceleratorText: Ctrl+5",
     "*viewsMenu.left.labelString: Left",
     "*viewsMenu.left.mnemonic: L",
-    "*viewsMenu.left.accelerator: Ctrl<Key>6",
-    "*viewsMenu.left.acceleratorText: Ctrl+6",
     "*viewsMenu.bottom.labelString: Bottom",
     "*viewsMenu.bottom.mnemonic: o",
-    "*viewsMenu.bottom.accelerator: Ctrl<Key>7",
-    "*viewsMenu.bottom.acceleratorText: Ctrl+7",
     "*cameraMenu.parallel.labelString: Parallel Projection",
     "*cameraMenu.parallel.mnemonic: a",
     "*cameraMenu.perspective.labelString: Perspective",
     "*cameraMenu.perspective.mnemonic: e",
+    "*cameraMenu.ndofFly.labelString: 3D Mouse Flies the Camera",
+    "*cameraMenu.ndofFly.mnemonic: 3",
     "*cameraMenu.zoomWindow.labelString: Zoom Window",
     "*cameraMenu.zoomWindow.mnemonic: W",
-    "*cameraMenu.zoomWindow.accelerator: Ctrl Shift<Key>w",
-    "*cameraMenu.zoomWindow.acceleratorText: Ctrl+Shift+W",
     "*cameraMenu.zoomExtents.labelString: Zoom Extents",
     "*cameraMenu.zoomExtents.mnemonic: x",
-    "*cameraMenu.zoomExtents.accelerator: Shift<Key>z",
-    "*cameraMenu.zoomExtents.acceleratorText: Shift+Z",
     "*cameraMenu.zoomIn.labelString: Zoom In",
     "*cameraMenu.zoomIn.mnemonic: I",
-    "*cameraMenu.zoomIn.accelerator: <Key>Prior",
-    "*cameraMenu.zoomIn.acceleratorText: PgUp",
     "*cameraMenu.zoomOut.labelString: Zoom Out",
     "*cameraMenu.zoomOut.mnemonic: O",
-    "*cameraMenu.zoomOut.accelerator: <Key>Next",
-    "*cameraMenu.zoomOut.acceleratorText: PgDn",
 
     "*menuBar.draw.labelString: Draw",
     "*menuBar.draw.mnemonic: r",
     "*drawMenu.line.labelString: Line",
     "*drawMenu.line.mnemonic: L",
-    "*drawMenu.line.acceleratorText: L",
     "*drawMenu.rectangle.labelString: Rectangle",
     "*drawMenu.rectangle.mnemonic: R",
-    "*drawMenu.rectangle.acceleratorText: R",
     "*drawMenu.circle.labelString: Circle",
     "*drawMenu.circle.mnemonic: C",
-    "*drawMenu.circle.acceleratorText: C",
     "*drawMenu.polygon.labelString: Polygon",
     "*drawMenu.polygon.mnemonic: P",
     "*drawMenu.arc.labelString: Arc",
     "*drawMenu.arc.mnemonic: A",
-    "*drawMenu.arc.acceleratorText: A",
 
     "*menuBar.tools.labelString: Tools",
     "*menuBar.tools.mnemonic: T",
     "*toolsMenu.select.labelString: Select",
     "*toolsMenu.select.mnemonic: S",
-    "*toolsMenu.select.acceleratorText: Space",
     "*toolsMenu.eraser.labelString: Eraser",
     "*toolsMenu.eraser.mnemonic: E",
-    "*toolsMenu.eraser.acceleratorText: E",
     "*toolsMenu.paintBucket.labelString: Paint Bucket",
     "*toolsMenu.paintBucket.mnemonic: B",
-    "*toolsMenu.paintBucket.acceleratorText: B",
     "*toolsMenu.pushpull.labelString: Push/Pull",
     "*toolsMenu.pushpull.mnemonic: u",
-    "*toolsMenu.pushpull.acceleratorText: P",
     "*toolsMenu.move.labelString: Move",
     "*toolsMenu.move.mnemonic: M",
-    "*toolsMenu.move.acceleratorText: M",
     "*toolsMenu.rotate.labelString: Rotate",
     "*toolsMenu.rotate.mnemonic: R",
-    "*toolsMenu.rotate.acceleratorText: Q",
     "*toolsMenu.solidTools.labelString: Solid Tools",
     "*toolsMenu.solidTools.mnemonic: l",
     "*solidToolsMenu.outerShell.labelString: Outer Shell",
@@ -305,28 +247,22 @@ static String fallback[] = {
     "*toolsMenu.followMe.mnemonic: w",
     "*toolsMenu.offset.labelString: Offset",
     "*toolsMenu.offset.mnemonic: f",
-    "*toolsMenu.offset.acceleratorText: F",
     "*toolsMenu.protractor.labelString: Protractor",
     "*toolsMenu.protractor.mnemonic: c",
     "*toolsMenu.scale.labelString: Scale",
     "*toolsMenu.scale.mnemonic: c",
-    "*toolsMenu.scale.acceleratorText: S",
     "*toolsMenu.tape.labelString: Tape Measure",
     "*toolsMenu.tape.mnemonic: T",
-    "*toolsMenu.tape.acceleratorText: T",
     "*toolsMenu.orbit.labelString: Orbit",
     "*toolsMenu.orbit.mnemonic: O",
-    "*toolsMenu.orbit.acceleratorText: O",
     "*toolsMenu.pan.labelString: Pan",
     "*toolsMenu.pan.mnemonic: P",
-    "*toolsMenu.pan.acceleratorText: H",
     "*toolsMenu.zoom.labelString: Zoom",
     "*toolsMenu.zoom.mnemonic: Z",
     "*toolsMenu.dropToBed.labelString: Drop to Bed",
     "*toolsMenu.dropToBed.mnemonic: D",
     "*toolsMenu.centerOnBed.labelString: Center on Bed",
     "*toolsMenu.centerOnBed.mnemonic: B",
-    "*toolsMenu.zoom.acceleratorText: Z",
 
     "*menuBar.window.labelString: Window",
     "*menuBar.window.mnemonic: W",
@@ -434,11 +370,98 @@ static String fallback[] = {
     "*debugMenu.validate.mnemonic: V",
     "*debugMenu.dump.labelString: Dump Model to Standard Output",
     "*debugMenu.dump.mnemonic: D",
-    "*debugMenu.dump.accelerator: Ctrl Shift<Key>d",
-    "*debugMenu.dump.acceleratorText: Ctrl+Shift+D",
 
     "*menuBar.help.labelString: Help",
     "*menuBar.help.mnemonic: H",
+    "*editMenu.preferences.labelString: Preferences...",
+    "*editMenu.preferences.mnemonic: s",
+    "*prefs.dialogTitle: Preferences",
+    "*prefs.mouse.title: 3D Mouse",
+    "*prefs*m3dDevice.labelString: 3D Mouse (Spaceball, SpaceMouse, "
+        "SpaceNavigator)",
+    "*prefs*m3dMotion.labelString: Motion",
+    "*prefs*m3dInvert.labelString: Directions",
+    "*prefs*deviceLabel.labelString: Device:",
+    "*prefs*device.labelString:",
+    "*prefs*dev_auto.labelString: The first that answers",
+    "*prefs*dev_off.labelString: None",
+    "*prefs*dev_spacenavd.labelString: spacenavd",
+    "*prefs*dev_magellan.labelString: Magellan X protocol",
+    "*prefs*dev_xinput.labelString: X Input device",
+    "*prefs*dev_evdev.labelString: Linux event device",
+    "*prefs*pathLabel.labelString: Socket, name or file:",
+    "*prefs*path.columns: 24",
+    "*prefs*foundLabel.labelString: Now:",
+    "*prefs*modeLabel.labelString: The cap moves:",
+    "*prefs*modeObject.labelString: The model",
+    "*prefs*modeFly.labelString: The camera",
+    "*prefs*tsensLabel.labelString: Pan and zoom speed:",
+    "*prefs*rsensLabel.labelString: Rotation speed:",
+    "*prefs*deadLabel.labelString: Deadzone:",
+    "*prefs*zoomLabel.labelString: The cap zooms:",
+    "*prefs*zoomForward.labelString: Forward and back",
+    "*prefs*zoomUp.labelString: Up and down",
+    "*prefs*invPanLabel.labelString: Invert pan:",
+    "*prefs*invRotLabel.labelString: Invert rotation:",
+    "*prefs*x.labelString: X",
+    "*prefs*y.labelString: Y",
+    "*prefs*z.labelString: Z",
+    "*prefs*centerLabel.labelString: Orbit about:",
+    "*prefs*centerAuto.labelString: What is in view",
+    "*prefs*centerTarget.labelString: The view's center",
+    "*prefs*ok.labelString: OK",
+    "*prefs*apply.labelString: Apply",
+    "*prefs*cancel.labelString: Cancel",
+    /* Preferences > Keys and Buttons (keyspage.c) */
+    "*prefs.keys.title: Keys and Buttons",
+    "*prefs*keysPreset.labelString: Preset",
+    "*prefs*presetLabel.labelString: Start from:",
+    "*prefs*preset.labelString:",
+    "*prefs*etchdown.labelString: EtchDown (SketchUp's keys)",
+    "*prefs*blender.labelString: Blender",
+    "*prefs*maya.labelString: Maya",
+    "*prefs*keysActions.labelString: Actions",
+    "*prefs*findLabel.labelString: Find:",
+    "*prefs*find.columns: 30",
+    "*prefs*keyList.visibleItemCount: 14",
+    "*prefs*keysEdit.labelString: The Selected Action's Keys and Buttons",
+    "*prefs*actionLabel.labelString: Action:",
+    "*prefs*primaryLabel.labelString: Shortcut:",
+    "*prefs*alternateLabel.labelString: Alternate:",
+    "*prefs*mod.labelString:",
+    "*prefs*key.labelString:",
+    "*prefs*mod_none.labelString: -",
+    "*prefs*mod_ctrl.labelString: Ctrl",
+    "*prefs*mod_alt.labelString: Alt",
+    "*prefs*mod_shift.labelString: Shift",
+    "*prefs*mod_super.labelString: Super",
+    "*prefs*key_none.labelString: None",
+    "*prefs*kg_letter.labelString: Letters",
+    "*prefs*kg_digit.labelString: Digits",
+    "*prefs*kg_fkey.labelString: Function Keys",
+    "*prefs*kg_edit.labelString: Editing and Arrows",
+    "*prefs*kg_punct.labelString: Punctuation",
+    "*prefs*kg_keypad.labelString: Keypad",
+    "*prefs*kg_mouse.labelString: Mouse Buttons",
+    "*prefs*kg_ndof.labelString: 3D Mouse Buttons",
+    "*prefs*kg_other.labelString: Other",
+    "*prefs*capture.labelString: Capture",
+    "*prefs*clear.labelString: Clear",
+    "*keysAsk.dialogTitle: Keys and Buttons",
+    /* the Keys page's names of actions in no menu (keys.c) */
+    "EtchDown.actionLabel.escape: Esc (cancel the tool)",
+    "EtchDown.actionLabel.toggleProjection: Camera > Parallel/Perspective",
+    "EtchDown.actionLabel.ndofRotate: 3D Mouse > Rotation Off/On",
+    "EtchDown.actionLabel.ndofPanZoom: 3D Mouse > Pan and Zoom Off/On",
+    "EtchDown.actionLabel.ndofDominant: 3D Mouse > Strongest Axis Only",
+    "EtchDown.actionLabel.ndofFaster: 3D Mouse > Faster",
+    "EtchDown.actionLabel.ndofSlower: 3D Mouse > Slower",
+    "EtchDown.actionLabel.orbitDrag: Mouse > Orbit (drag)",
+    "EtchDown.actionLabel.panDrag: Mouse > Pan (drag)",
+    "EtchDown.actionLabel.zoomDrag: Mouse > Zoom (drag)",
+    "EtchDown.actionLabel.wheelZoomIn: Mouse > Zoom In at the Pointer",
+    "EtchDown.actionLabel.wheelZoomOut: Mouse > Zoom Out at the Pointer",
+    "EtchDown.actionLabel.contextMenu: Mouse > Context Menu",
     "*helpMenu.about.labelString: About EtchDown",
     "*helpMenu.about.mnemonic: A",
     "*about.dialogTitle: About EtchDown",
@@ -460,8 +483,6 @@ static String fallback[] = {
       XtOffsetOf(ed_res, field), XtRString, def }
 
 static XtResource resources[] = {
-    { "orbitButton", "OrbitButton", XtRInt, sizeof(int),
-      XtOffsetOf(ed_res, orbit_button), XtRString, "2" },
     { "precision", "Precision", XtRInt, sizeof(int),
       XtOffsetOf(ed_res, prec), XtRString, "1" },
     ED_RS("units", units, "mm"),
@@ -812,7 +833,37 @@ static XtResource resources[] = {
     ED_RS("wordSpin", w_spin, "Spin"),
     ED_RS("wordView", w_view, "View"),
     ED_RS("wordFrame", w_frame, "a frame"),
-    ED_RS("wordEdges", w_edges, "edges")
+    ED_RS("wordEdges", w_edges, "edges"),
+    /* the 3D mouse (m3d.c, prefs.c): Blender's defaults */
+    ED_RS("ndofDevice", ndof_device, "auto"),
+    ED_RS("ndofPath", ndof_path, ""),
+    ED_RS("ndofMode", ndof_mode, "object"),
+    ED_RS("ndofTranslation", ndof_tsens, "4.0"),
+    ED_RS("ndofRotation", ndof_rsens, "4.0"),
+    ED_RS("ndofDeadzone", ndof_dead, "0.0"),
+    ED_RS("ndofZoom", ndof_zoom, "forward"),
+    ED_RS("ndofInvertPan", ndof_inv_pan, ""),
+    ED_RS("ndofInvertRotate", ndof_inv_rot, ""),
+    { "ndofOrbitCenter", "NdofOrbitCenter", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, ndof_center), XtRImmediate, (XtPointer)True },
+    ED_RS("ndofRotationOff", ndof_hint[ED_NH_ROT_OFF],
+          "3D mouse: no rotation."),
+    ED_RS("ndofRotationOn", ndof_hint[ED_NH_ROT_ON],
+          "3D mouse: rotation again."),
+    ED_RS("ndofPanOff", ndof_hint[ED_NH_PAN_OFF],
+          "3D mouse: no pan or zoom."),
+    ED_RS("ndofPanOn", ndof_hint[ED_NH_PAN_ON],
+          "3D mouse: pan and zoom again."),
+    ED_RS("ndofDominantOn", ndof_hint[ED_NH_DOM_ON],
+          "3D mouse: the strongest axis alone."),
+    ED_RS("ndofDominantOff", ndof_hint[ED_NH_DOM_OFF],
+          "3D mouse: all axes."),
+    ED_RS("ndofSpeed", ndof_hint[ED_NH_SPEED],
+          "3D mouse speed: pan and zoom %.2f, rotation %.2f."),
+    ED_RS("ndofNone", ndof_hint[ED_NH_NONE], "No 3D mouse found."),
+    ED_RS("ndofFlyOn", ndof_hint[ED_NH_FLY], "3D mouse: the camera flies."),
+    ED_RS("ndofFlyOff", ndof_hint[ED_NH_MODEL],
+          "3D mouse: the model moves.")
 };
 
 static int unit_of(const char *s)
@@ -875,10 +926,10 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
                              fallback, NULL, 0);
     a->dpy = XtDisplay(a->top);
     a->scr = DefaultScreen(a->dpy);
+    ed_prefs_load(a);
     XtGetApplicationResources(a->top, (XtPointer)&a->res, resources,
                               XtNumber(resources), NULL, 0);
-    if (a->res.orbit_button < 1 || a->res.orbit_button > 5)
-        a->res.orbit_button = 2;
+    ed_m3d_init(a);
 
     ed_md_init(&a->model);
     ed_md_init(&a->clip);
@@ -965,6 +1016,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     ed_mainwin_create(a);
     XtRealizeWidget(a->top);
     a->vp = ed_vp_create(a);
+    ed_m3d_open(a);
     ed_printer_model(a);
     a->saved = ed_un_state(&a->model.un);
     ed_menus_refresh(a);
@@ -986,6 +1038,8 @@ void ed_app_run(ed_app *a)
 
     while (!a->quit) {
         XtAppNextEvent(a->ctx, &ev);
+        if (a->ndof != NULL && ed_ndof_xevent(a->ndof, &ev))
+            continue;
         if (a->vp != NULL && ed_vp_owns(a->vp, ev.xany.window)) {
             if (!ed_menu_took(&ev))
                 ed_vp_event(a->vp, &ev);
@@ -995,9 +1049,25 @@ void ed_app_run(ed_app *a)
     }
 }
 
+/* One event of a loop waiting for a dialog's answer: the viewport only
+   redraws (no tools, no navigation), the 3D mouse is heard only when the
+   loop wants its buttons (ndof, a key capture). */
+void ed_app_modal_event(ed_app *a, XEvent *ev, int ndof)
+{
+    if (ndof && a->ndof != NULL && ed_ndof_xevent(a->ndof, ev))
+        return;
+    if (a->vp != NULL && ed_vp_owns(a->vp, ev->xany.window)) {
+        if (ev->type == Expose || ev->type == ConfigureNotify)
+            ed_vp_event(a->vp, ev);
+        return;
+    }
+    XtDispatchEvent(ev);
+}
+
 void ed_app_close(ed_app *a)
 {
     ed_autosave_end(a);
+    ed_m3d_close(a);
     if (a->vp != NULL)
         ed_vp_destroy(a->vp);
     a->vp = NULL;

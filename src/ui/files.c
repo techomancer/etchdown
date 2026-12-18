@@ -43,12 +43,7 @@ static void wait_answer(ed_app *a)
 
     while (answer == 0) {
         XtAppNextEvent(a->ctx, &ev);
-        if (a->vp != NULL && ed_vp_owns(a->vp, ev.xany.window)) {
-            if (ev.type == Expose || ev.type == ConfigureNotify)
-                ed_vp_event(a->vp, &ev);
-            continue;
-        }
-        XtDispatchEvent(&ev);
+        ed_app_modal_event(a, &ev, 0);
     }
 }
 

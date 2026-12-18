@@ -96,8 +96,31 @@ static void t_builder(void)
     st.bed = 1;
     ed_scn_build(&s, &c, &st, 0, &bg);
     ED_CHECK(s.nb == 8 && s.edges == 0);
-    ED_CHECK(s.b[0].color == ED_COL_BED && s.b[0].ne == 12);
+    /* the 3 edges on the axes are the axes' */
+    ED_CHECK(s.b[0].color == ED_COL_BED && s.b[0].ne == 9);
     ED_CHECK(s.b[1].color == ED_COL_BEDGRID && s.b[1].ne == 21 + 19);
+    /* each positive axis in two at the bed's corner: the same ends as
+       the bed's edge there */
+    ED_CHECK(s.b[2].color == ED_COL_RED && s.b[2].ne == 2);
+    ED_CHECK(s.b[2].v[s.b[2].e[1]].x == 220.0 &&
+             s.b[2].v[s.b[2].e[1]].y == 0.0);
+    ED_CHECK(s.b[4].color == ED_COL_GREEN &&
+             s.b[4].v[s.b[4].e[1]].y == 200.0);
+    /* the bed a little farther from the eye, on the same pixels */
+    {
+        double a[2], b[2];
+
+        ED_CHECK(ed_v3_dist(s.b[0].v[1], c.eye) >
+                 ed_v3_dist(ed_v3_make(220.0, 0.0, 0.0), c.eye));
+        ed_cam_project(&c, s.b[0].v[7], &a[0], &a[1]);
+        ed_cam_project(&c, ed_v3_make(220.0, 200.0, 250.0), &b[0], &b[1]);
+        ED_CHECK(fabs(a[0] - b[0]) < 1e-6 && fabs(a[1] - b[1]) < 1e-6);
+    }
+    /* no axes: all 12 */
+    st.axes = 0;
+    ed_scn_build(&s, &c, &st, 0, &bg);
+    ED_CHECK(s.b[0].ne == 12);
+    st.axes = 1;
     ed_scn_set_bed(&s, 2000, 300, 100);         /* 100 mm lines */
     ed_scn_build(&s, &c, &st, 0, &bg);
     ED_CHECK(s.nb == 8 && s.b[1].ne == 19 + 2);

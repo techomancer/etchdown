@@ -52,6 +52,7 @@ enum { ED_VS_ORTHO, ED_VS_AXES, ED_VS_GROUND, ED_VS_SPIN, ED_VS_FPS,
 ed_viewport *ed_vp_create(struct ed_app *a);    /* after XtRealizeWidget */
 void ed_vp_destroy(ed_viewport *vp);
 int  ed_vp_owns(ed_viewport *vp, Window w);
+Window ed_vp_window(ed_viewport *vp);   /* its X window */
 void ed_vp_event(ed_viewport *vp, XEvent *ev);
 void ed_vp_resize(ed_viewport *vp);             /* drawing area resized */
 void ed_vp_command(ed_viewport *vp, int cmd, int arg);
@@ -87,5 +88,9 @@ void ed_vp_zoom_to(ed_viewport *vp, const ed_v3 *p, int n);
 void ed_vp_fps_test(ed_viewport *vp, double secs);
 /* How the view is drawn, for Help > About. */
 void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n);
+
+/* The 3D mouse's state (ndof.h: Blender's axes, 1.0 a full push): the
+   view moves by it until it is back at rest. */
+void ed_vp_ndof(ed_viewport *vp, const double t[3], const double r[3]);
 
 #endif

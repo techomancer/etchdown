@@ -3,14 +3,15 @@
 # long, and MIPSpro warns at each use.  -OPT:Olimit=0: the big test
 # functions get optimized too.  No -lXext: ld32 warns that nothing
 # uses it (no XShm).  OGLDEFS, OGLLIBS: config/irixgl.mk (irix6gl).
+# -lXi: the Spaceball and Magellan are X Input devices (ui/ndof.c).
 PLATFORM = irix6
 CC       = cc
-DEFS     = -DOC_IRIX6 $(OGLDEFS)
+DEFS     = -DOC_IRIX6 -DED_HAVE_SPNAV -DED_HAVE_XI $(OGLDEFS)
 OPT      = -O -OPT:Olimit=0
 WARN     = -xansi -woff 3970
 XINC     =
 XLIBDIR  =
-XLIBS    = $(OGLLIBS) -lXm -lXt -lX11
+XLIBS    = $(OGLLIBS) -lXm -lXt -lXi -lX11
 SYSLIBS  = -lm
 LDFLAGS  =
 IGLLIB   = -lgl

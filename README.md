@@ -46,6 +46,21 @@ Some later SketchUp patents are still in force. EtchDown does not use what they 
 
 No. Import STL. Export STL, 3MF or OBJ.
 
+### Does it work with a Spaceball or SpaceMouse?
+
+Yes. A 6DOF device moves the view as it does in Blender: the cap moves the model, buttons go to Fit, Top, Front and the other views.
+Camera > 3D Mouse Flies the Camera switches to flying the camera instead; any device button can be bound to it in Edit > Preferences > Keys and Buttons.
+It is read through spacenavd, the Magellan X protocol, the X Input device on IRIX, or `/dev/input` on Linux.
+Settings are in Edit > Preferences and are saved in `~/.etchdown/settings`; the resources are listed in `app-defaults/EtchDown`.
+
+### Can I change the keys and mouse buttons?
+
+Yes, in Edit > Preferences > Keys and Buttons. Every menu command, the view navigation drags, the wheel and the 3D mouse's buttons can each have two shortcuts.
+Pick the modifiers and the key from the menus, or press Capture and then the keys or button.
+A shortcut another action has moves over after you confirm it.
+Start from one of three presets: EtchDown (SketchUp's keys), Blender or Maya.
+Only what differs from the preset is saved, as `key.<action>` lines in `~/.etchdown/settings`; the menus show the shortcuts in use.
+
 ### Will it run on modern operating systems?
 
 It's intended for vintage Unix workstations.

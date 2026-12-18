@@ -18,6 +18,7 @@ static const suite suites[] = {
     { "geom", t_geom },
     { "doc", t_doc },
     { "vcb", t_vcb },
+    { "bind", t_bind },
     { "tool", t_tool },
     { "model", t_model },
     { "group", t_group },

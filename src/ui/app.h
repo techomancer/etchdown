@@ -11,6 +11,7 @@
 #include "geom/solid.h"
 #include "io/pcheck.h"
 #include "cmd/cmd.h"
+#include "cmd/bind.h"
 #include "infer/infer.h"
 #include "tool/tool.h"
 #include "ui/visual.h"
@@ -37,10 +38,15 @@ enum { ED_SW_SOLID = ED_SI_KINDS, ED_SW_NOT, ED_SW_NOT1, ED_SW_EMPTY,
        ED_SW_UNTAGGED,
        ED_SW_COUNT };
 
+/* the 3D mouse's notes on the status line, and Preferences' word for
+   no device */
+enum { ED_NH_ROT_OFF, ED_NH_ROT_ON, ED_NH_PAN_OFF, ED_NH_PAN_ON,
+       ED_NH_DOM_ON, ED_NH_DOM_OFF, ED_NH_SPEED, ED_NH_NONE, ED_NH_FLY, ED_NH_MODEL,
+       ED_NH_COUNT };
+
 /* Application resources (app.c): user-visible strings and settings
    that an app-defaults file may change. */
 typedef struct {
-    int    orbit_button;    /* EtchDown*orbitButton: 2, or 3 (UX_SPEC 3.1) */
     String hint_zwin;
     String path_model, path_group, path_sep;    /* the breadcrumb */
     String w_orbit, w_pan, w_zoom, w_spin, w_view, w_frame, w_edges;
@@ -85,7 +91,36 @@ typedef struct {
     String use_ogl;                     /* ... OpenGL: the same */
     String use_phigs;                   /* ... PHIGS: the same */
     int    autosave_min;                /* minutes; 0: no autosave */
+    /* the 3D mouse (m3d.c, prefs.c) */
+    String ndof_device;                 /* auto off spacenavd magellan
+                                           xinput evdev */
+    String ndof_path;                   /* socket, device name or file */
+    String ndof_mode;                   /* object (the model) or fly */
+    String ndof_tsens, ndof_rsens;      /* speeds; Blender's 4.0 */
+    String ndof_dead;                   /* deadzone, 0 to 0.5 */
+    String ndof_zoom;                   /* forward or up */
+    String ndof_inv_pan, ndof_inv_rot;  /* axes turned: "xz" */
+    int    ndof_center;                 /* orbit about what is in view */
+    String ndof_hint[ED_NH_COUNT];      /* ED_NH_* */
 } ed_res;
+
+/* the 3D mouse's settings (m3d.c), as Blender has them */
+typedef struct {
+    int    way;             /* ED_NDOF_* (ndof.h) */
+    char   path[256];
+    int    fly;             /* 0: the cap moves the model (Blender's
+                               Object mode), 1: the camera (Fly) */
+    double tsens, rsens;    /* pan and zoom, rotation */
+    double dead;            /* the cap is at rest below this */
+    int    zoom_up;         /* up and down zooms, not forward and back */
+    int    inv;             /* bits 0-2 pan x y z, 3-5 rotation x y z */
+    int    center;          /* orbit about the model or what is in the
+                               middle of the view, not the target */
+    int    lock_rot, lock_pan, dominant;    /* toggled by its buttons */
+    int    shift, ctrl;     /* its Shift and Ctrl buttons held */
+} ed_m3d;
+
+
 
 /* When OpenGL (r_ogl.h), PHIGS (r_phigs.h) or PEX (r_pex.h) draws the
    faces; OpenGL first, then PHIGS.  Auto: OpenGL where it has
@@ -128,6 +163,9 @@ typedef struct ed_app {
     int          nav_slide;     /* ... Slide Picture to Pan, Zoom */
     int          edit_wire;     /* ... Wireframe While Editing */
     ed_v3        bed;           /* the printer bed's size, mm; 0: none */
+    ed_m3d       m3d;           /* the 3D mouse's settings */
+    struct ed_ndof *ndof;       /* ... and the device, or NULL */
+    ed_keymap    keys;          /* what keys and buttons do (keys.c) */
 
     /* command-line options */
     const char  *visual_req;
@@ -157,8 +195,46 @@ typedef struct ed_app {
 /* app.c */
 int  ed_app_init(ed_app *a, int *argc, char **argv);
 void ed_app_run(ed_app *a);
+void ed_app_modal_event(ed_app *a, XEvent *ev, int ndof);
 void ed_app_close(ed_app *a);
 void ed_app_hint(ed_app *a, const char *text);
+
+/* m3d.c: the 3D mouse */
+void ed_m3d_init(ed_app *a);            /* settings from resources */
+void ed_m3d_open(ed_app *a);            /* (again) open the device */
+void ed_m3d_close(ed_app *a);
+int  ed_m3d_focused(ed_app *a);
+void ed_m3d_fly(ed_app *a, int fly);    /* the camera, or the model */
+/* its buttons' own actions: ED_M3_* */
+enum { ED_M3_ROTATE, ED_M3_PANZOOM, ED_M3_DOMINANT, ED_M3_FASTER,
+       ED_M3_SLOWER };
+void ed_m3d_do(ed_app *a, int what);
+
+/* keys.c: the key map at work (cmd/bind.h) */
+void ed_keys_init(ed_app *a);           /* after the commands */
+void ed_keys_install(ed_app *a);        /* on the main window */
+void ed_keys_save(const ed_keymap *k, ed_sbuf *b);
+void ed_keys_action_label(ed_app *a, int act, char *buf, size_t n);
+int  ed_keys_mods(unsigned int state);
+void ed_keys_of_event(XKeyEvent *ke, ed_combo *c);
+int  ed_keys_find(ed_app *a, const ed_combo *c);
+int  ed_keys_run(ed_app *a, int act);
+int  ed_keys_ndof(ed_app *a, int nb);   /* 1: a binding took it */
+int  ed_keys_button(ed_app *a, unsigned int button, unsigned int state);
+const char *ed_keys_text(ed_app *a, const char *name, const char *def);
+void ed_keys_capture(int on);           /* Capture waits for a 3D mouse */
+int  ed_keys_captured(void);            /* ... button: it, or 0 */
+int  ed_keys_capture_take(ed_app *a, int nb);   /* m3d.c: 1 if taken */
+
+/* keyspage.c: Preferences > Keys and Buttons */
+struct ed_pages;
+void ed_kp_build(ed_app *a, struct ed_pages *pg, Widget page);
+void ed_kp_fill(ed_app *a);             /* the map in use into the page */
+void ed_kp_apply(ed_app *a);            /* the page's map into use */
+
+/* prefs.c: Edit > Preferences, and the settings file it writes */
+void ed_prefs_load(ed_app *a);          /* before the resources are read */
+void ed_prefs_show(ed_app *a);
 /* a label string; Latin-1 superscripts become digits when the font is
    not ISO 8859-1 (HP VUE's hp-roman8) */
 XmString ed_ui_xmstr(Widget w, const char *s);
@@ -170,6 +246,11 @@ void ed_app_quit_cb(Widget w, XtPointer client, XtPointer call);
 void ed_mainwin_create(ed_app *a);
 void ed_menus_refresh(ed_app *a);   /* checks, sensitivity, undo label */
 void ed_menu_text(const ed_cmd *c, char *buf, size_t n);   /* tooltips */
+/* "File > Save As"; 0 if c is in no menu */
+int  ed_menu_path(const ed_cmd *c, char *buf, size_t n);
+void ed_menus_keys(ed_app *a);      /* the shortcuts shown, from a->keys */
+int  ed_menu_posted(void);          /* a menu is up */
+char *ed_xs_text(XmString xs);      /* its text, to XtFree; or NULL */
 void ed_about(ed_app *a);
 void ed_entity_info(ed_app *a);     /* Window > Entity Info: show/hide */
 int  ed_info_shown(ed_app *a);

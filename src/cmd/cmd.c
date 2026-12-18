@@ -1,5 +1,4 @@
 /* cmd.c - the command registry. */
-#include <ctype.h>
 #include <string.h>
 #include "cmd/cmd.h"
 
@@ -20,19 +19,6 @@ const ed_cmd *ed_cmd_find(const char *name)
 
     for (i = 0; i < ntab; i++)
         if (strcmp(tab[i].name, name) == 0)
-            return &tab[i];
-    return NULL;
-}
-
-const ed_cmd *ed_cmd_key(int key)
-{
-    int i;
-
-    if (key == 0)
-        return NULL;
-    key = tolower(key);
-    for (i = 0; i < ntab; i++)
-        if (tab[i].key != 0 && tolower(tab[i].key) == key)
             return &tab[i];
     return NULL;
 }
