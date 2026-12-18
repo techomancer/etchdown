@@ -45,6 +45,13 @@ Some later SketchUp patents are still in force. EtchDown does not use what they 
 
 No. Import STL. Export STL, 3MF or OBJ.
 
+### Does it work with a Spaceball or SpaceMouse?
+
+Yes. A 6DOF device moves the view as it does in Blender: the cap moves the model, buttons go to Fit, Top, Front and the other views.
+Camera > 3D Mouse Flies the Camera switches to flying the camera instead; any device button can be set to do that (`ndofButtons`, e.g. `1:ndofFly`).
+It is read through spacenavd, the Magellan X protocol, the X Input device on IRIX, or `/dev/input` on Linux.
+Settings are in Edit > Preferences and are saved in `~/.etchdown/settings`; the resources are listed in `app-defaults/EtchDown`.
+
 ### Will it run on modern operating systems?
 
 No. It is made for vintage Unix workstations. On Linux with X11 and Motif, you can build it yourself: `make linux`.

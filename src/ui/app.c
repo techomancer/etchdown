@@ -16,6 +16,7 @@
 #include "port/ed_port.h"
 #include "render/r_pex.h"
 #include "render/r_ogl.h"
+#include "ui/ndof.h"
 #include "render/r_phigs.h"
 #include "ui/app.h"
 #include "ui/viewport.h"
@@ -233,6 +234,8 @@ static String fallback[] = {
     "*cameraMenu.parallel.mnemonic: a",
     "*cameraMenu.perspective.labelString: Perspective",
     "*cameraMenu.perspective.mnemonic: e",
+    "*cameraMenu.ndofFly.labelString: 3D Mouse Flies the Camera",
+    "*cameraMenu.ndofFly.mnemonic: 3",
     "*cameraMenu.zoomWindow.labelString: Zoom Window",
     "*cameraMenu.zoomWindow.mnemonic: W",
     "*cameraMenu.zoomWindow.accelerator: Ctrl Shift<Key>w",
@@ -439,6 +442,42 @@ static String fallback[] = {
 
     "*menuBar.help.labelString: Help",
     "*menuBar.help.mnemonic: H",
+    "*editMenu.preferences.labelString: Preferences...",
+    "*editMenu.preferences.mnemonic: s",
+    "*prefs.dialogTitle: Preferences",
+    "*prefs*m3dTitle.labelString: 3D Mouse (Spaceball, SpaceMouse, "
+        "SpaceNavigator)",
+    "*prefs*deviceLabel.labelString: Device:",
+    "*prefs*device.labelString:",
+    "*prefs*dev_auto.labelString: The first that answers",
+    "*prefs*dev_off.labelString: None",
+    "*prefs*dev_spacenavd.labelString: spacenavd",
+    "*prefs*dev_magellan.labelString: Magellan X protocol",
+    "*prefs*dev_xinput.labelString: X Input device",
+    "*prefs*dev_evdev.labelString: Linux event device",
+    "*prefs*pathLabel.labelString: Socket, name or file:",
+    "*prefs*path.columns: 24",
+    "*prefs*foundLabel.labelString: Now:",
+    "*prefs*modeLabel.labelString: The cap moves:",
+    "*prefs*modeObject.labelString: The model",
+    "*prefs*modeFly.labelString: The camera",
+    "*prefs*tsensLabel.labelString: Pan and zoom speed:",
+    "*prefs*rsensLabel.labelString: Rotation speed:",
+    "*prefs*deadLabel.labelString: Deadzone:",
+    "*prefs*zoomLabel.labelString: The cap zooms:",
+    "*prefs*zoomForward.labelString: Forward and back",
+    "*prefs*zoomUp.labelString: Up and down",
+    "*prefs*invPanLabel.labelString: Invert pan:",
+    "*prefs*invRotLabel.labelString: Invert rotation:",
+    "*prefs*x.labelString: X",
+    "*prefs*y.labelString: Y",
+    "*prefs*z.labelString: Z",
+    "*prefs*centerLabel.labelString: Orbit about:",
+    "*prefs*centerAuto.labelString: What is in view",
+    "*prefs*centerTarget.labelString: The view's center",
+    "*prefs*ok.labelString: OK",
+    "*prefs*apply.labelString: Apply",
+    "*prefs*cancel.labelString: Cancel",
     "*helpMenu.about.labelString: About EtchDown",
     "*helpMenu.about.mnemonic: A",
     "*about.dialogTitle: About EtchDown",
@@ -810,7 +849,38 @@ static XtResource resources[] = {
     ED_RS("wordSpin", w_spin, "Spin"),
     ED_RS("wordView", w_view, "View"),
     ED_RS("wordFrame", w_frame, "a frame"),
-    ED_RS("wordEdges", w_edges, "edges")
+    ED_RS("wordEdges", w_edges, "edges"),
+    /* the 3D mouse (m3d.c, prefs.c): Blender's defaults */
+    ED_RS("ndofDevice", ndof_device, "auto"),
+    ED_RS("ndofPath", ndof_path, ""),
+    ED_RS("ndofMode", ndof_mode, "object"),
+    ED_RS("ndofTranslation", ndof_tsens, "4.0"),
+    ED_RS("ndofRotation", ndof_rsens, "4.0"),
+    ED_RS("ndofDeadzone", ndof_dead, "0.0"),
+    ED_RS("ndofZoom", ndof_zoom, "forward"),
+    ED_RS("ndofInvertPan", ndof_inv_pan, ""),
+    ED_RS("ndofInvertRotate", ndof_inv_rot, ""),
+    { "ndofOrbitCenter", "NdofOrbitCenter", XtRBoolean, sizeof(Boolean),
+      XtOffsetOf(ed_res, ndof_center), XtRImmediate, (XtPointer)True },
+    ED_RS("ndofButtons", ndof_buttons, ""),
+    ED_RS("ndofRotationOff", ndof_hint[ED_NH_ROT_OFF],
+          "3D mouse: no rotation."),
+    ED_RS("ndofRotationOn", ndof_hint[ED_NH_ROT_ON],
+          "3D mouse: rotation again."),
+    ED_RS("ndofPanOff", ndof_hint[ED_NH_PAN_OFF],
+          "3D mouse: no pan or zoom."),
+    ED_RS("ndofPanOn", ndof_hint[ED_NH_PAN_ON],
+          "3D mouse: pan and zoom again."),
+    ED_RS("ndofDominantOn", ndof_hint[ED_NH_DOM_ON],
+          "3D mouse: the strongest axis alone."),
+    ED_RS("ndofDominantOff", ndof_hint[ED_NH_DOM_OFF],
+          "3D mouse: all axes."),
+    ED_RS("ndofSpeed", ndof_hint[ED_NH_SPEED],
+          "3D mouse speed: pan and zoom %.2f, rotation %.2f."),
+    ED_RS("ndofNone", ndof_hint[ED_NH_NONE], "No 3D mouse found."),
+    ED_RS("ndofFlyOn", ndof_hint[ED_NH_FLY], "3D mouse: the camera flies."),
+    ED_RS("ndofFlyOff", ndof_hint[ED_NH_MODEL],
+          "3D mouse: the model moves.")
 };
 
 static int unit_of(const char *s)
@@ -883,8 +953,10 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
                              fallback, NULL, 0);
     a->dpy = XtDisplay(a->top);
     a->scr = DefaultScreen(a->dpy);
+    ed_prefs_load(a);
     XtGetApplicationResources(a->top, (XtPointer)&a->res, resources,
                               XtNumber(resources), NULL, 0);
+    ed_m3d_init(a);
     if (a->res.orbit_button < 1 || a->res.orbit_button > 5)
         a->res.orbit_button = 2;
 
@@ -972,6 +1044,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     ed_mainwin_create(a);
     XtRealizeWidget(a->top);
     a->vp = ed_vp_create(a);
+    ed_m3d_open(a);
     ed_printer_model(a);
     a->saved = ed_un_state(&a->model.un);
     ed_menus_refresh(a);
@@ -993,6 +1066,8 @@ void ed_app_run(ed_app *a)
 
     while (!a->quit) {
         XtAppNextEvent(a->ctx, &ev);
+        if (a->ndof != NULL && ed_ndof_xevent(a->ndof, &ev))
+            continue;
         if (a->vp != NULL && ed_vp_owns(a->vp, ev.xany.window)) {
             if (!ed_menu_took(&ev))
                 ed_vp_event(a->vp, &ev);
@@ -1005,6 +1080,7 @@ void ed_app_run(ed_app *a)
 void ed_app_close(ed_app *a)
 {
     ed_autosave_end(a);
+    ed_m3d_close(a);
     if (a->vp != NULL)
         ed_vp_destroy(a->vp);
     a->vp = NULL;

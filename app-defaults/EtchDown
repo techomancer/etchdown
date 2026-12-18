@@ -23,3 +23,42 @@
 ! wins:
 ! EtchDown.units: in
 ! EtchDown.precision: 2
+!
+! The 3D mouse (Spaceball, SpaceMouse, SpaceNavigator, SpacePilot).
+! Edit > Preferences sets these and saves them in ~/.etchdown/settings,
+! which wins over this file.  Defaults are Blender's.
+!
+! Where to read it: auto (spacenavd, then on IRIX an X Input device,
+! then the Magellan X protocol, then on Linux /dev/input), off,
+! spacenavd, magellan, xinput or evdev.  ndofPath: spacenavd's socket
+! (else $SPNAV_SOCKET, else /var/run/spnav.sock), an X Input device's
+! name, or an event file such as /dev/input/event5.
+! EtchDown.ndofDevice: auto
+! EtchDown.ndofPath:
+!
+! object: the cap moves the model; fly: the camera flies through it.
+! Camera > 3D Mouse Flies the Camera (ndofFly) switches between them.
+! EtchDown.ndofMode: object
+! EtchDown.ndofTranslation: 4.0
+! EtchDown.ndofRotation: 4.0
+! EtchDown.ndofDeadzone: 0.0
+! forward: pushing the cap away zooms out; up: lifting it does.
+! EtchDown.ndofZoom: forward
+! EtchDown.ndofInvertPan: xz
+! EtchDown.ndofInvertRotate:
+! Orbit about the model, or what is in the middle of the view (true),
+! or about the view's center as the Orbit tool does (false).
+! EtchDown.ndofOrbitCenter: true
+!
+! Buttons with names do what Blender has them do: Menu opens Edit >
+! Preferences, Fit is Zoom Extents, Top, Front, Right, Back, Left,
+! Bottom and ISO are those views, Esc is Esc, + and - change the speed,
+! Rotate, Pan/Zoom and Dom turn rotation, pan and zoom, or all but the
+! strongest axis, off and on.  Shift and Ctrl held: pan and zoom only,
+! orbit only.  Numbered buttons (all of a Spaceball's or Magellan's) do
+! nothing until named here: button:command, commands as in the menus'
+! resource names.  Named buttons can be given another command the same
+! way, by Blender's names: menu fit top left right front bottom back
+! rollcw rollccw iso1 iso2 esc alt shift ctrl rotate panzoom dominant
+! plus minus.
+! EtchDown.ndofButtons: 1:ndofFly 2:zoomExtents 3:top 4:front 5:right 6:previous

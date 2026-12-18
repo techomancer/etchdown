@@ -22,7 +22,8 @@ const char *const ed_menu_layout[] = {
     "-", "makeGroup", "makeComponent", "explode", "makeUnique",
     "editGroup", "closeGroup", "-", "hide", "unhideAll", "-",
     ">intersectFaces", "intersectModel", "intersectSelection",
-    "intersectContext", "<", "reverseFaces", "deleteGuides", NULL,
+    "intersectContext", "<", "reverseFaces", "deleteGuides", "-",
+    "preferences", NULL,
     "view", ">toolbars", "standard", "largeToolSet", "<",
     ">faceStyle", "xray", "backEdges", "-", "wireframe", "hiddenLine",
     "shaded", "monochrome", "-", "wireMoving",
@@ -31,6 +32,7 @@ const char *const ed_menu_layout[] = {
     "<", "scaleFigure", NULL,
     "camera", "previous", ">views", "iso", "top", "front", "right", "back",
     "left", "bottom", "<", "-", "parallel", "perspective", "-",
+    "ndofFly", "-",
     "zoomWindow", "zoomExtents", "zoomIn", "zoomOut", NULL,
     "draw", "line", "rectangle", "circle", "polygon", "arc", NULL,
     "tools", "select", "eraser", "paintBucket", "-", "pushpull", "move",
@@ -564,7 +566,29 @@ static int k_tbar(void *ctx, int which)
 #define TOGG ED_CMD_TOGGLE
 #define RADI ED_CMD_RADIO
 
+/* Camera > 3D Mouse Flies the Camera: else it moves the model */
+static void c_ndoffly(void *ctx, int arg)
+{
+    ED_UNUSED(arg);
+    ed_m3d_fly(APP(ctx), !APP(ctx)->m3d.fly);
+}
+
+static int k_ndoffly(void *ctx, int arg)
+{
+    ED_UNUSED(arg);
+    return APP(ctx)->m3d.fly;
+}
+
+/* Edit > Preferences: the 3D mouse */
+static void c_prefs(void *ctx, int arg)
+{
+    ED_UNUSED(arg);
+    ed_prefs_show(APP(ctx));
+}
+
 static const ed_cmd table[] = {
+    { "preferences", PUSH, 0, 0, c_prefs, NULL, NULL },
+    { "ndofFly", TOGG, 0, 0, c_ndoffly, NULL, k_ndoffly },
     { "new", PUSH, 0, 0, c_new, NULL, NULL },
     { "open", PUSH, 0, 0, c_file, NULL, NULL },
     { "save", PUSH, 0, 1, c_file, NULL, NULL },

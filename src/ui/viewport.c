@@ -154,6 +154,13 @@ struct ed_viewport {
     XtIntervalId  timer;
     XtWorkProcId  twork;        /* ... or at once: frames are slow */
     XtIntervalId  settle;       /* a new size, acted on once it holds */
+
+    double        nt[3], nr[3]; /* the 3D mouse (ed_vp_ndof) */
+    int           ndof_live;    /* the view moves by it */
+    int           ndof_piv;     /* ... about piv, not the target */
+    ed_v3         piv;
+    unsigned int  mods;         /* Shift, Ctrl held when it started */
+    double        ndof_t;       /* when it last sent motion */
     double        last_t;
 
     int           show_fps;
@@ -643,7 +650,8 @@ static Boolean idle_full(XtPointer client)
 {
     ed_viewport *vp = (ed_viewport *)client;
 
-    if (vp->nav != NAV_NONE || vp->anim || vp->spinning || !vp->need_full) {
+    if (vp->nav != NAV_NONE || vp->anim || vp->spinning || vp->ndof_live ||
+        !vp->need_full) {
         vp->work = 0;           /* whoever stops will ask again */
         return True;
     }
@@ -859,6 +867,12 @@ void ed_vp_undo(ed_viewport *vp, int redo)
 /* ---- timer: spin, animation, -fps test ----------------------------- */
 
 static void tick(XtPointer client, XtIntervalId *id);
+static void ndof_step(ed_viewport *vp, double dt);
+static void ndof_stop(ed_viewport *vp);
+
+/* Devices send motion all the time the cap is off center: this long
+   with none, and it is at rest (Blender: MOTION_TEST_IDLE_MS) */
+#define NDOF_IDLE_MS 100.0
 
 static Boolean tick_now(XtPointer client)
 {
@@ -872,7 +886,8 @@ static Boolean tick_now(XtPointer client)
    longer than that anyway, go on as soon as no event waits. */
 static void arm(ed_viewport *vp)
 {
-    if (vp->timer != 0 || vp->twork != 0 || !(vp->spinning || vp->anim))
+    if (vp->timer != 0 || vp->twork != 0 ||
+        !(vp->spinning || vp->anim || vp->ndof_live))
         return;
     if (vp->last_ms > TICK_MS)
         vp->twork = XtAppAddWorkProc(vp->app->ctx, tick_now, (XtPointer)vp);
@@ -927,6 +942,15 @@ static void tick(XtPointer client, XtIntervalId *id)
             dt = 250.0;
         ed_cam_orbit(&vp->cam, SPIN_RATE * dt / 1000.0, 0.0);
         moving(vp, 0);
+        count_frame(vp);
+    } else if (vp->ndof_live && now - vp->ndof_t > NDOF_IDLE_MS) {
+        ndof_stop(vp);
+    } else if (vp->ndof_live) {
+        dt = now - vp->last_t;
+        if (dt < 0.0 || dt > 250.0)
+            dt = 250.0;
+        ndof_step(vp, dt / 1000.0);
+        moving(vp, next_lod(vp));
         count_frame(vp);
     }
     vp->last_t = now;
@@ -1609,6 +1633,11 @@ int ed_vp_owns(ed_viewport *vp, Window w)
     return w == vp->win;
 }
 
+Window ed_vp_window(ed_viewport *vp)
+{
+    return vp->win;
+}
+
 /* How long a new size must hold before the picture is drawn for it.
    A window manager sends a size for each step of a drag; a frame for
    each of them only makes the drag lag. */
@@ -1913,6 +1942,212 @@ void ed_vp_event(ed_viewport *vp, XEvent *ev)
             tool_event(vp, ED_TE_LEAVE, 0, 0, 0, 0);
         break;
     }
+}
+
+/* ---- the 3D mouse --------------------------------------------------- */
+
+/* Blender's pan speed for 1.0: pixels a second (NDOF_PIXELS_PER_SECOND) */
+#define NDOF_PX 600.0
+
+/* Rotate the camera about p: yaw about blue, pitch about its right. */
+static void orbit_about(ed_viewport *vp, ed_v3 p, double dyaw, double dpitch)
+{
+    ed_camera *c = &vp->cam;
+    double p0 = c->pitch;
+    ed_v3 right;
+    ed_m4 m;
+
+    ed_cam_update(c, vp->w, vp->h);
+    right = c->right;
+    ed_cam_orbit(c, 0.0, dpitch);
+    dpitch = c->pitch - p0;             /* less at the top or bottom */
+    if (dpitch != 0.0) {
+        /* a turn of -angle about right raises the eye (camera.c) */
+        ed_m4_rotate(&m, right, -dpitch);
+        c->target = ed_v3_add(p, ed_m4_point(&m, ed_v3_sub(c->target, p)));
+    }
+    if (dyaw != 0.0) {
+        ed_cam_orbit(c, dyaw, 0.0);
+        ed_m4_rotate(&m, ed_v3_make(0.0, 0.0, 1.0), dyaw);
+        c->target = ed_v3_add(p, ed_m4_point(&m, ed_v3_sub(c->target, p)));
+    }
+    ed_cam_update(c, vp->w, vp->h);
+}
+
+/* What the cap orbits about, as Blender's "Auto" orbit center: the
+   model's middle when all of it is in view, else what is in the middle
+   of the view; else the target, as the Orbit tool. */
+static void ndof_pivot(ed_viewport *vp)
+{
+    ed_camera *c = &vp->cam;
+    ed_box b;
+    ed_v3 p;
+    double sx, sy;
+    int i, in = 1;
+
+    vp->ndof_piv = 0;
+    if (!vp->app->m3d.center || vp->app->m3d.fly)
+        return;
+    if (vp->dirty)
+        snapshot(vp);
+    ed_cam_update(c, vp->w, vp->h);
+    ed_box_clear(&b);
+    for (i = 0; i < vp->ms.mesh.nv; i++)
+        ed_box_add(&b, vp->ms.mesh.v[i]);
+    if (b.empty)
+        return;
+    for (i = 0; i < 8 && in; i++) {
+        p = ed_v3_make(i & 1 ? b.hi.x : b.lo.x, i & 2 ? b.hi.y : b.lo.y,
+                       i & 4 ? b.hi.z : b.lo.z);
+        if (!ed_cam_project(c, p, &sx, &sy) || sx < 0.0 || sy < 0.0 ||
+            sx > vp->w || sy > vp->h)
+            in = 0;
+    }
+    if (in) {
+        vp->piv = ed_box_center(&b);
+        vp->ndof_piv = 1;
+    } else if (ed_nav_pick(c, vp->ms.mesh.v, vp->ms.mesh.e, vp->ms.mesh.ne,
+                           vp->w / 2.0, vp->h / 2.0,
+                           ED_MIN(vp->w, vp->h) / 8.0, &p) == 1) {
+        vp->piv = p;
+        vp->ndof_piv = 1;
+    }
+}
+
+/* dt seconds of the cap's state (motion keeps coming while it is off
+   center), as Blender's view3d.ndof_orbit_zoom
+   (Object) and its Fly mode with the horizon locked (etchdown's camera
+   keeps blue up): view3d_navigate_view_ndof.cc */
+static void ndof_step(ed_viewport *vp, double dt)
+{
+    const ed_m3d *s = &vp->app->m3d;
+    ed_camera *c = &vp->cam;
+    double t[3], r[3], v, big = 0.0, sg = s->fly ? 1.0 : -1.0, k;
+    ed_v3 eye, mv;
+    int i, j = 0, ctrl, shift;
+
+    for (i = 0; i < 3; i++) {
+        t[i] = vp->nt[i];
+        r[i] = vp->nr[i];
+    }
+    if (s->dominant) {                  /* the strongest axis alone */
+        for (i = 0; i < 6; i++) {
+            v = fabs(i < 3 ? t[i] : r[i - 3]);
+            if (v > big) {
+                big = v;
+                j = i;
+            }
+        }
+        for (i = 0; i < 6; i++)
+            if (i != j) {
+                if (i < 3)
+                    t[i] = 0.0;
+                else
+                    r[i - 3] = 0.0;
+            }
+    }
+    if (s->zoom_up) {                   /* Blender's NDOF_SWAP_YZ_AXIS */
+        v = t[1];
+        t[1] = -t[2];
+        t[2] = v;
+        v = r[1];
+        r[1] = -r[2];
+        r[2] = v;
+    }
+    for (i = 0; i < 3; i++) {
+        if (s->inv & (1 << i))
+            t[i] = -t[i];
+        if (s->inv & (8 << i))
+            r[i] = -r[i];
+        t[i] *= sg * s->tsens;          /* Object mode moves the model */
+        r[i] *= sg * s->rsens;
+    }
+    /* Blender's keys: Ctrl orbits only, Shift pans and zooms only */
+    ctrl = s->ctrl || (vp->mods & ControlMask);
+    shift = s->shift || (vp->mods & ShiftMask);
+    if (s->lock_pan || (ctrl && !shift))
+        t[0] = t[1] = t[2] = 0.0;
+    if (s->lock_rot || (shift && !ctrl))
+        r[0] = r[1] = r[2] = 0.0;
+
+    if (!s->fly) {
+        if (r[0] != 0.0 || r[1] != 0.0) {
+            if (vp->ndof_piv)
+                orbit_about(vp, vp->piv, -dt * r[1], dt * r[0]);
+            else
+                ed_cam_orbit(c, -dt * r[1], dt * r[0]);
+        }
+        ed_cam_update(c, vp->w, vp->h);
+        if (t[2] != 0.0)
+            ed_nav_zoom_about(c, vp->ndof_piv ? vp->piv : c->target,
+                              exp(dt * t[2]));
+        if (t[0] != 0.0 || t[1] != 0.0)
+            ed_nav_pan(c, -NDOF_PX * dt * t[0], NDOF_PX * dt * t[1]);
+    } else {
+        /* the camera turns about the eye and moves as the cap */
+        ed_cam_update(c, vp->w, vp->h);
+        eye = c->eye;
+        ed_cam_orbit(c, -dt * r[1], dt * r[0]);
+        ed_cam_update(c, vp->w, vp->h);
+        c->target = ed_v3_add(eye, ed_v3_scale(c->fwd, c->dist));
+        ed_cam_update(c, vp->w, vp->h);
+        k = NDOF_PX * dt / c->scale;
+        mv = ed_v3_add(ed_v3_scale(c->right, t[0] * k),
+                       ed_v3_scale(c->up, t[1] * k));
+        mv = ed_v3_sub(mv, ed_v3_scale(c->fwd, t[2] * k));
+        c->target = ed_v3_add(c->target, mv);
+        ed_cam_update(c, vp->w, vp->h);
+    }
+}
+
+void ed_vp_ndof(ed_viewport *vp, const double t[3], const double r[3])
+{
+    const ed_m3d *s = &vp->app->m3d;
+    Window rw, cw;
+    int i, rest = 1, rx, ry, wx, wy;
+    unsigned int mask = 0;
+
+    for (i = 0; i < 3; i++) {
+        vp->nt[i] = t[i];
+        vp->nr[i] = r[i];
+        if (fabs(t[i]) > s->dead || fabs(r[i]) > s->dead)
+            rest = 0;
+    }
+    vp->ndof_t = ed_time_ms();
+    if (!rest && !vp->ndof_live) {
+        /* as Blender: only the window with the focus moves, and only
+           from rest */
+        if (vp->nav != NAV_NONE || !ed_m3d_focused(vp->app))
+            return;
+        vp->anim = 0;
+        set_spin(vp, 0);
+        vp->pend = vp->cam;
+        vp->fps_t0 = 0.0;
+        if (XQueryPointer(vp->app->dpy, vp->win, &rw, &cw, &rx, &ry, &wx,
+                          &wy, &mask))
+            vp->mods = mask;
+        else
+            vp->mods = 0;
+        ndof_pivot(vp);
+        vp->ndof_live = 1;
+        vp->last_t = ed_time_ms();
+        arm(vp);
+    } else if (rest && vp->ndof_live) {
+        ndof_stop(vp);
+    }
+}
+
+/* At rest: back in the history, and a whole frame. */
+static void ndof_stop(ed_viewport *vp)
+{
+    vp->ndof_live = 0;
+    if (!ed_cam_same(&vp->pend, &vp->cam))
+        push_hist(vp, &vp->pend);
+    vp->fps_t0 = 0.0;
+    hint_idle(vp);
+    tool_refresh(vp);
+    overlay_only(vp);
+    request_full(vp);
 }
 
 /* How the viewport draws, for Help > About. */
