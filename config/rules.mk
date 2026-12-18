@@ -43,7 +43,7 @@ UI_O   = src/ui/main.o src/ui/app.o src/ui/mainwin.o src/ui/cmdtab.o \
          src/ui/visual.o src/ui/probe.o src/ui/inspect.o src/ui/comps.o \
          src/ui/outln.o src/ui/tags.o src/ui/printer.o \
          src/ui/matwin.o src/ui/speed.o src/ui/ndof.o src/ui/m3d.o \
-         src/ui/prefs.o
+         src/ui/prefs.o src/ui/pages.o
 
 # CORE_O must never need X: the unit tests link it without X libraries.
 CORE_O = $(PORT_O) $(MATH_O) $(GEOM_O) $(DOC_O) $(IO_O) $(VCB_O) \

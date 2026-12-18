@@ -445,8 +445,11 @@ static String fallback[] = {
     "*editMenu.preferences.labelString: Preferences...",
     "*editMenu.preferences.mnemonic: s",
     "*prefs.dialogTitle: Preferences",
-    "*prefs*m3dTitle.labelString: 3D Mouse (Spaceball, SpaceMouse, "
+    "*prefs.mouse.title: 3D Mouse",
+    "*prefs*m3dDevice.labelString: 3D Mouse (Spaceball, SpaceMouse, "
         "SpaceNavigator)",
+    "*prefs*m3dMotion.labelString: Motion",
+    "*prefs*m3dInvert.labelString: Directions",
     "*prefs*deviceLabel.labelString: Device:",
     "*prefs*device.labelString:",
     "*prefs*dev_auto.labelString: The first that answers",

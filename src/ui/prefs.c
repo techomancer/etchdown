@@ -1,6 +1,7 @@
 /*
- * prefs.c - Edit > Preferences: the 3D mouse's settings, and the file
- * they are kept in, $HOME/.etchdown/settings.  That file holds resource
+ * prefs.c - Edit > Preferences, a dialog in pages (pages.c): the 3D
+ * mouse's settings so far, and the file they are kept in,
+ * $HOME/.etchdown/settings.  That file holds resource
  * lines (etchdown.ndofMode: fly), merged over the others at start, so
  * every setting there can also be given in an app-defaults file or
  * with -xrm; the file wins.  Labels are resources (app.c).
@@ -10,18 +11,17 @@
 #include <string.h>
 #include <X11/Xresource.h>
 #include <Xm/Xm.h>
-#include <Xm/Form.h>
 #include <Xm/RowColumn.h>
 #include <Xm/Label.h>
 #include <Xm/PushB.h>
 #include <Xm/ToggleB.h>
 #include <Xm/Scale.h>
 #include <Xm/TextF.h>
-#include <Xm/Separator.h>
 #include "port/ed_port.h"
 #include "io/autosave.h"
 #include "ui/app.h"
 #include "ui/ndof.h"
+#include "ui/pages.h"
 
 static ed_app *app;
 static Widget dlg, w_way, w_wayb[ED_NDOF_NWAYS], w_path, w_found;
@@ -209,25 +209,13 @@ static void way_cb(Widget w, XtPointer client, XtPointer call)
     way_now = (int)(long)client;
 }
 
-/* 0 OK, 1 Apply, 2 Cancel */
-static void button_cb(Widget w, XtPointer client, XtPointer call)
+static void pressed(int which, void *data)
 {
-    int what = (int)(long)client;
-
-    ED_UNUSED(w);
-    ED_UNUSED(call);
-    if (what != 2)
+    ED_UNUSED(data);
+    if (which != ED_PG_CANCEL)
         apply();
-    if (what != 1)
+    if (which != ED_PG_APPLY)
         XtUnmanageChild(dlg);
-}
-
-static Widget label(Widget parent, const char *name)
-{
-    Widget w = XmCreateLabel(parent, (char *)name, NULL, 0);
-
-    XtManageChild(w);
-    return w;
 }
 
 /* a row of toggles; radio: one of them */
@@ -269,44 +257,25 @@ static Widget scale(Widget parent, const char *name, int lo, int hi)
     return w;
 }
 
-static void build(ed_app *a)
+/* the pages, by widget name: their titles are resources (*prefs.<name>.title) */
+enum { PG_MOUSE, PG_COUNT };
+static const char *const page_names[PG_COUNT] = { "mouse" };
+static ed_pages pg;
+
+static void build_mouse(Widget page)
 {
     static const char *const fly[] = { "modeObject", "modeFly" };
     static const char *const zoom[] = { "zoomForward", "zoomUp" };
     static const char *const inv[] = { "x", "y", "z" };
     static const char *const ctr[] = { "centerAuto", "centerTarget" };
-    Widget grid, pull, sep, rc, b, title;
-    Arg args[8];
+    Widget f, r, pull, b;
+    Arg args[2];
     char nm[32];
-    int k, i;
+    int i;
 
-    k = 0;
-    XtSetArg(args[k], XmNautoUnmanage, False); k++;
-    dlg = XmCreateFormDialog(a->top, "prefs", args, k);
-
-    title = XmCreateLabel(dlg, "m3dTitle", NULL, 0);
-    k = 0;
-    XtSetArg(args[k], XmNtopAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNleftAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNtopOffset, 8); k++;
-    XtSetArg(args[k], XmNleftOffset, 8); k++;
-    XtSetValues(title, args, k);
-    XtManageChild(title);
-
-    /* label | control, a row each */
-    k = 0;
-    XtSetArg(args[k], XmNorientation, XmHORIZONTAL); k++;
-    XtSetArg(args[k], XmNpacking, XmPACK_COLUMN); k++;
-    XtSetArg(args[k], XmNnumColumns, 11); k++;
-    XtSetArg(args[k], XmNtopAttachment, XmATTACH_WIDGET); k++;
-    XtSetArg(args[k], XmNtopWidget, title); k++;
-    XtSetArg(args[k], XmNleftAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNrightAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNleftOffset, 8); k++;
-    grid = XmCreateRowColumn(dlg, "grid", args, k);
-
-    label(grid, "deviceLabel");
-    pull = XmCreatePulldownMenu(grid, "devicePulldown", NULL, 0);
+    f = ed_pg_frame(&pg, page, "m3dDevice");
+    r = ed_pg_row(&pg, f, "deviceLabel");
+    pull = XmCreatePulldownMenu(r, "devicePulldown", NULL, 0);
     for (i = 0; i < ED_NDOF_NWAYS; i++) {
         w_wayb[i] = NULL;
         if (!ed_ndof_built(i))
@@ -317,66 +286,37 @@ static void build(ed_app *a)
         XtManageChild(b);
         w_wayb[i] = b;
     }
-    k = 0;
-    XtSetArg(args[k], XmNsubMenuId, pull); k++;
-    w_way = XmCreateOptionMenu(grid, "device", args, k);
+    XtSetArg(args[0], XmNsubMenuId, pull);
+    w_way = XmCreateOptionMenu(r, "device", args, 1);
     XtManageChild(w_way);
-
-    label(grid, "pathLabel");
-    w_path = XmCreateTextField(grid, "path", NULL, 0);
+    r = ed_pg_row(&pg, f, "pathLabel");
+    w_path = XmCreateTextField(r, "path", NULL, 0);
     XtManageChild(w_path);
+    r = ed_pg_row(&pg, f, "foundLabel");
+    w_found = XmCreateLabel(r, "found", NULL, 0);
+    XtManageChild(w_found);
 
-    label(grid, "foundLabel");
-    w_found = label(grid, "found");
+    f = ed_pg_frame(&pg, page, "m3dMotion");
+    toggles(ed_pg_row(&pg, f, "modeLabel"), "mode", 1, fly, 2, w_fly);
+    w_ts = scale(ed_pg_row(&pg, f, "tsensLabel"), "tsens", 10, 2000);
+    w_rs = scale(ed_pg_row(&pg, f, "rsensLabel"), "rsens", 10, 2000);
+    w_dead = scale(ed_pg_row(&pg, f, "deadLabel"), "dead", 0, 50);
+    toggles(ed_pg_row(&pg, f, "zoomLabel"), "zoom", 1, zoom, 2, w_zoom);
+    toggles(ed_pg_row(&pg, f, "centerLabel"), "center", 1, ctr, 2,
+            w_center);
 
-    label(grid, "modeLabel");
-    toggles(grid, "mode", 1, fly, 2, w_fly);
-    label(grid, "tsensLabel");
-    w_ts = scale(grid, "tsens", 10, 2000);
-    label(grid, "rsensLabel");
-    w_rs = scale(grid, "rsens", 10, 2000);
-    label(grid, "deadLabel");
-    w_dead = scale(grid, "dead", 0, 50);
-    label(grid, "zoomLabel");
-    toggles(grid, "zoom", 1, zoom, 2, w_zoom);
-    label(grid, "invPanLabel");
-    toggles(grid, "invPan", 0, inv, 3, w_inv);
-    label(grid, "invRotLabel");
-    toggles(grid, "invRot", 0, inv, 3, w_inv + 3);
-    label(grid, "centerLabel");
-    toggles(grid, "center", 1, ctr, 2, w_center);
-    XtManageChild(grid);
+    f = ed_pg_frame(&pg, page, "m3dInvert");
+    toggles(ed_pg_row(&pg, f, "invPanLabel"), "invPan", 0, inv, 3, w_inv);
+    toggles(ed_pg_row(&pg, f, "invRotLabel"), "invRot", 0, inv, 3,
+            w_inv + 3);
+}
 
-    k = 0;
-    XtSetArg(args[k], XmNtopAttachment, XmATTACH_WIDGET); k++;
-    XtSetArg(args[k], XmNtopWidget, grid); k++;
-    XtSetArg(args[k], XmNleftAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNrightAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNtopOffset, 6); k++;
-    sep = XmCreateSeparator(dlg, "sep", args, k);
-    XtManageChild(sep);
-
-    k = 0;
-    XtSetArg(args[k], XmNorientation, XmHORIZONTAL); k++;
-    XtSetArg(args[k], XmNpacking, XmPACK_COLUMN); k++;
-    XtSetArg(args[k], XmNtopAttachment, XmATTACH_WIDGET); k++;
-    XtSetArg(args[k], XmNtopWidget, sep); k++;
-    XtSetArg(args[k], XmNbottomAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNrightAttachment, XmATTACH_FORM); k++;
-    XtSetArg(args[k], XmNbottomOffset, 6); k++;
-    XtSetArg(args[k], XmNrightOffset, 8); k++;
-    rc = XmCreateRowColumn(dlg, "buttons", args, k);
-    for (i = 0; i < 3; i++) {
-        static const char *const bn[] = { "ok", "apply", "cancel" };
-        b = XmCreatePushButton(rc, (char *)bn[i], NULL, 0);
-        XtAddCallback(b, XmNactivateCallback, button_cb, (XtPointer)(long)i);
-        XtManageChild(b);
-        if (i == 0) {
-            XtSetArg(args[0], XmNdefaultButton, b);
-            XtSetValues(dlg, args, 1);
-        }
-    }
-    XtManageChild(rc);
+static void build(ed_app *a)
+{
+    dlg = ed_pg_create(&pg, a->top, "prefs", page_names, PG_COUNT);
+    build_mouse(pg.page[PG_MOUSE]);
+    fill();                             /* the pages sized with the values */
+    ed_pg_finish(&pg, pressed, NULL);
 }
 
 void ed_prefs_show(ed_app *a)
