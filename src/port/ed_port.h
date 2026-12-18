@@ -8,7 +8,7 @@
 #include <stdarg.h>
 #include "port/ed_types.h"
 
-#define ED_VERSION "0.0.7"
+#define ED_VERSION "0.0.8"
 
 /*
  * snprintf.c - C99 semantics on every target (HP-UX 9 has no snprintf):
