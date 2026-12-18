@@ -7,9 +7,9 @@
  * ED_HAVE_OGL.
  *
  * As r_ogl.c: the view and projection (glview.c) map the world to clip
- * space, y turned over; the faces, culled and colored as r_soft.c colors them,
- * go into the window's back buffer, which is never shown, and end()
- * reads it into the view's image.  IRIS GL has no polygon offset, so
+ * space; the faces, culled and colored as r_soft.c colors them, go into
+ * the back buffer of the window, which is IRIS GL's alone (X never
+ * draws in it), and end() shows it.  IRIS GL has no polygon offset, so
  * the faces get the far part of the depth range and the lines and dots
  * the near part (lsetdepth): an edge is a little nearer than its faces.
  * It has no tessellator: a face with holes or not convex is cut into
@@ -39,6 +39,7 @@
 #include "geom/gops.h"
 #include "render/r_soft.h"
 #include "render/glview.h"
+#include "render/overlay.h"
 /* last: gl.h has names (RED, Boolean, ...) ours must not meet */
 #include <gl/gl.h>
 #ifndef IBM_GL
@@ -55,7 +56,9 @@
 
 enum { IDLE, BEGUN, DRAWING };
 enum { PAT_DOTS = 1, PAT_CHECK = 2 };          /* defpattern() */
-enum { LS_DOT = 1, LS_DASH = 2 };              /* deflinestyle() */
+/* deflinestyle(): the model's lines, then the overlays' */
+enum { LS_DOT = 1, LS_DASH = 2, LS_OV_DOT = 3, LS_OV_LONG = 4,
+       LS_OV_SHORT = 5 };
 enum { MAT_PLAIN = 1, MAT_FADED = 2 };         /* lmdef() */
 enum { L_FACES, L_EDGES, NLIST };              /* the objects */
 
@@ -74,13 +77,6 @@ struct ed_ogl {
     unsigned long   *pc;        /* ... their colors (cpack) */
     int             *tri;       /* ... its triangles */
     int              cappt;
-    unsigned long   *rb;        /* the view read back, ABGR */
-    size_t           caprb;
-    unsigned long    white;     /* the visual's white pixel */
-    int              probed;    /* bs, bn are known */
-    int              bs, bn;    /* the back buffer's bits in each
-                                   byte read back */
-    unsigned long    lut[3][256];   /* byte read back -> image bits */
     char             name[96];
     long             gid;       /* (IBM) the GL window */
     /* display lists (objects), as r_ogl.c's */
@@ -342,8 +338,8 @@ static void set_light(void)
     lmdef(DEFMATERIAL, MAT_FADED, 0, mt);
 }
 
-ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
-                   size_t n)
+ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
+                   XFontStruct *font, char *why, size_t n)
 {
     static unsigned short dots[16], check[16];
     char ver[64];
@@ -351,6 +347,7 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     ed_ogl *g;
     int r;
 
+    ED_UNUSED(font);            /* the overlays' texts: IRIS GL's own */
     g = (ed_ogl *)ed_calloc(1, sizeof *g);
     g->dpy = dpy;
     g->win = win;
@@ -359,7 +356,6 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
         ed_free(g);
         return NULL;
     }
-    g->white = vis->red_mask | vis->green_mask | vis->blue_mask;
     mmode(MVIEWING);
     zbuffer(TRUE);
     zfunction(ZF_LEQUAL);
@@ -367,7 +363,6 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     shademodel(FLAT);
     backbuffer(TRUE);
     frontbuffer(FALSE);
-    readsource(SRC_BACK);
     g->zmin = getgdesc(GD_ZMIN);
     g->zmax = getgdesc(GD_ZMAX);
     g->zoff = (g->zmax - g->zmin) / ZPART;
@@ -380,12 +375,15 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
                                    : (r & 3) == 2 ? 0x2222 : 0x0000);
         check[r] = (unsigned short)((r & 1) ? 0x5555 : 0xAAAA);
     }
-    /* through void *: SGI's gl.h takes unsigned short *, IBM's short *
-       (and in lrectread() unsigned long * and long *) */
+    /* through void *: SGI's gl.h takes unsigned short *, IBM's short * */
     defpattern(PAT_DOTS, PATTERN_16, (void *)dots);
     defpattern(PAT_CHECK, PATTERN_16, (void *)check);
     deflinestyle(LS_DOT, 0xAAAA);
     deflinestyle(LS_DASH, 0xF0F0);
+    /* as overlay.c's dashes: 2 on 2 off, 12 on 4 off, 4 on 4 off */
+    deflinestyle(LS_OV_DOT, 0x3333);
+    deflinestyle(LS_OV_LONG, 0x0FFF);
+    deflinestyle(LS_OV_SHORT, 0x0F0F);
     lsrepeat(1);
     set_light();
     lmbind(LMODEL, 1);
@@ -415,12 +413,6 @@ int ed_og_soft(const ed_ogl *g)
     return g->soft;
 }
 
-int ed_og_shows(const ed_ogl *g)
-{
-    ED_UNUSED(g);
-    return 0;
-}
-
 void ed_og_close(ed_ogl *g)
 {
     int i;
@@ -436,7 +428,6 @@ void ed_og_close(ed_ogl *g)
     ed_free(g->pt);
     ed_free(g->pc);
     ed_free(g->tri);
-    ed_free(g->rb);
     ed_free(g);
 }
 
@@ -447,96 +438,6 @@ static unsigned long abgr(unsigned long rgb)
 {
     return ((rgb & 0xFFUL) << 16) | (rgb & 0xFF00UL) |
            ((rgb >> 16) & 0xFFUL);
-}
-
-static int low_bit(unsigned long m, int *bits)
-{
-    int s = 0;
-
-    *bits = 0;
-    if (m == 0)
-        return 0;
-    while (!(m & 1UL)) {
-        m >>= 1;
-        s++;
-    }
-    while (m & 1UL) {
-        m >>= 1;
-        (*bits)++;
-    }
-    return s;
-}
-
-/* The bits of the back buffer's pixel (0, 0), as lrectread() gives
-   it, that GL's drawing changes: clear it black, then white. */
-static unsigned long gl_bits(void)
-{
-    unsigned long p0 = 0, p1 = 0;
-
-    cpack(0x000000UL);
-    clear();
-    lrectread(0, 0, 0, 0, (void *)&p0);
-    cpack(0xFFFFFFUL);
-    clear();
-    lrectread(0, 0, 0, 0, (void *)&p1);
-    return (p0 ^ p1) & 0xFFFFFFUL;
-}
-
-/* ... and the bits that X's drawing there changes */
-static unsigned long x_bits(ed_ogl *g)
-{
-    XWindowAttributes wa;
-    unsigned long q0 = 0, q1 = 0;
-    GC gc;
-
-    if (!XGetWindowAttributes(g->dpy, g->win, &wa))
-        return 0;
-    gc = XCreateGC(g->dpy, g->win, 0, NULL);
-    XSetForeground(g->dpy, gc, g->white);
-    XFillRectangle(g->dpy, g->win, gc, 0, wa.height - 1, 1, 1);
-    XSync(g->dpy, False);
-    lrectread(0, 0, 0, 0, (void *)&q1);
-    XSetForeground(g->dpy, gc, 0);
-    XFillRectangle(g->dpy, g->win, gc, 0, wa.height - 1, 1, 1);
-    XSync(g->dpy, False);
-    lrectread(0, 0, 0, 0, (void *)&q0);
-    XFreeGC(g->dpy, gc);
-    return (q0 ^ q1) & 0xFFFFFFUL;
-}
-
-/* Two things boards differ in, seen at pixel (0, 0):
-   - which planes X draws in.  Newport's X draws in the buffer shown;
-     the Personal IRIS's GR1 X draws in the planes of the first back
-     buffer.  If X draws in GL's back buffer, one swap shows those
-     planes, and GL draws in the others.
-   - where in a pixel read back the back buffer's red, green and blue
-     are.  lrectread() gives 0xAABBGGRR, but where a buffer has fewer
-     bits it may give the planes as they are: the GR1 gives each byte
-     as two buffers of 4 bits.
-   Not the same run of bits in the three bytes: the pixel is not ours
-   (the window is covered there): next frame. */
-static int even(unsigned long d, int *bs, int *bn)
-{
-    unsigned long m;
-
-    *bs = low_bit(d & 0xFFUL, bn);
-    m = ((1UL << *bn) - 1UL) << *bs;
-    return *bn > 0 && d == (m | m << 8 | m << 16);
-}
-
-static void probe(ed_ogl *g)
-{
-    unsigned long d;
-
-    d = gl_bits();
-    if (!even(d, &g->bs, &g->bn))
-        return;
-    if ((d & x_bits(g)) != 0) {
-        swapbuffers();
-        if (!even(gl_bits(), &g->bs, &g->bn))
-            return;
-    }
-    g->probed = 1;
 }
 
 /* Start the 3D part, with a depth range that fits the first faces (pb,
@@ -550,6 +451,10 @@ static void start(ed_ogl *g, const ed_pbatch *pb)
     g->among = ed_gv_range(g->cam, pb, &nz, &fz);
     /* the view in MVIEWING: lighting is done in the eye's space */
     ed_gv_split(g->cam, nz, fz, p, v);
+    p[1] = -p[1];               /* y up again: the frame is shown */
+    p[5] = -p[5];
+    p[9] = -p[9];
+    p[13] = -p[13];
     for (i = 0; i < 16; i++)
         m[i / 4][i % 4] = (float)p[i];
     mmode(MPROJECTION);
@@ -576,12 +481,10 @@ void ed_og_begin(ed_ogl *g, const ed_camera *c, int style)
     }
     /* the sky and ground: rows of the view, the top one first, each
        pixel's center on whole numbers */
-    ortho2(-0.5f, (float)c->w - 0.5f, -0.5f, (float)c->h - 0.5f);
+    ortho2(-0.5f, (float)c->w - 0.5f, (float)c->h - 0.5f, -0.5f);
     loadmatrix(ident);
     zbuffer(FALSE);
     setpattern(0);
-    if (!g->probed)
-        probe(g);
     setlinestyle(0);
     zwritemask(0xFFFFFFFFUL);
     zclear();
@@ -712,7 +615,7 @@ static void corner(ed_ogl *g, const ed_pbatch *pb, int off0, int k,
 static int flipped(const ed_ogl *g)
 {
 #ifdef IBM_GL
-    return !ed_gv_ccw(g->cam);
+    return ed_gv_ccw(g->cam);
 #else
     ED_UNUSED(g);
     return 0;
@@ -852,14 +755,14 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
         g->fstyle = g->style;
         g->fsky = sky;
     }
-    /* the window's y goes up: a side turned away goes the other way */
+    /* (ed_gv_ccw() is for y turned over: here the other way) */
 #ifdef IBM_GL
     backface(TRUE);             /* turned over in L_FACES if need be */
 #else
     if (ed_gv_ccw(g->cam))
-        backface(TRUE);
-    else
         frontface(TRUE);
+    else
+        backface(TRUE);
 #endif
     shademodel(GOURAUD);
     if (lit)
@@ -1035,68 +938,183 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
     return !stop;
 }
 
+/* ---- the overlays -------------------------------------------------- */
+
+static void ov_pen(int col, int dash, int width)
+{
+    cpack(abgr(ed_sw_rgb(col)));
+    setlinestyle(dash == ED_DASH_SOLID ? 0
+                 : dash == ED_DASH_LONG ? LS_OV_LONG
+                 : dash == ED_DASH_SHORT ? LS_OV_SHORT : LS_OV_DOT);
+    linewidth((short)(width > 1 ? width : 1));
+}
+
+static void ov_at(int x, int y)
+{
+    float p[2];
+
+    p[0] = (float)x;
+    p[1] = (float)y;
+    v2f(p);
+}
+
+static void ov_line(int x0, int y0, int x1, int y1)
+{
+    bgnline();
+    ov_at(x0, y0);
+    ov_at(x1, y1);
+    endline();
+}
+
+/* the pixels x0 .. x1, y0 .. y1: their outline */
+static void ov_frame(int x0, int y0, int x1, int y1)
+{
+    bgnclosedline();
+    ov_at(x0, y0);
+    ov_at(x1, y0);
+    ov_at(x1, y1);
+    ov_at(x0, y1);
+    endclosedline();
+}
+
+/* n corners q (x, y each) about (cx, cy): filled in col, with an
+   outline in the edges' color */
+static void ov_shape(int col, int cx, int cy, const float *q, int n)
+{
+    float p[2];
+    int pass, i;
+
+    for (pass = 0; pass < 2; pass++) {
+        ov_pen(pass ? ED_COL_EDGE : col, ED_DASH_SOLID, 1);
+        if (pass)
+            bgnclosedline();
+        else
+            bgnpolygon();
+        for (i = 0; i < n; i++) {
+            p[0] = (float)cx + q[2 * i];
+            p[1] = (float)cy + q[2 * i + 1];
+            v2f(p);
+        }
+        if (pass)
+            endclosedline();
+        else
+            endpolygon();
+    }
+}
+
+static void ov_glyph(const ed_oitem *o)
+{
+    static const float round[24] = {        /* a circle of radius 1 */
+        1.0f, 0.0f, 0.866f, 0.5f, 0.5f, 0.866f, 0.0f, 1.0f, -0.5f, 0.866f,
+        -0.866f, 0.5f, -1.0f, 0.0f, -0.866f, -0.5f, -0.5f, -0.866f,
+        0.0f, -1.0f, 0.5f, -0.866f, 0.866f, -0.5f
+    };
+    float q[24], r = (float)ED_OV_RADIUS;
+    int i, ri = ED_OV_RADIUS, cx = o->x0, cy = o->y0;
+
+    switch (o->shape) {
+    case ED_GL_SQUARE:
+        q[0] = q[6] = q[1] = q[3] = -r;
+        q[2] = q[4] = q[5] = q[7] = r;
+        ov_shape(o->color, cx, cy, q, 4);
+        break;
+    case ED_GL_DIAMOND:
+        q[0] = q[4] = q[3] = q[7] = 0.0f;
+        q[1] = q[6] = -r - 1.0f;
+        q[2] = q[5] = r + 1.0f;
+        ov_shape(o->color, cx, cy, q, 4);
+        break;
+    case ED_GL_CROSS:
+        ov_pen(o->color, ED_DASH_SOLID, 2);
+        ov_line(cx - ri, cy - ri, cx + ri, cy + ri);
+        ov_line(cx - ri, cy + ri, cx + ri, cy - ri);
+        break;
+    default:
+        for (i = 0; i < 24; i++)
+            q[i] = round[i] * r;
+        ov_shape(o->color, cx, cy, q, 12);
+        break;
+    }
+}
+
+/* A tooltip: dark text in a pale box with a thin border, as overlay.c's,
+   in IRIS GL's own font */
+static void ov_text(ed_ogl *g, const ed_oitem *o)
+{
+    int bx, by, bw, bh, fh, down;
+
+    if (o->text == NULL)
+        return;
+    fh = (int)getheight();
+    down = (int)getdescender();
+    /* (IRIS GL's calls take char *, not const) */
+    ed_ov_tip(o, (int)strwidth((char *)o->text), fh, g->cam->w, g->cam->h,
+              &bx, &by, &bw, &bh);
+    cpack(abgr(ed_sw_rgb(ED_COL_TIP)));
+    rectf((float)bx - 0.5f, (float)by - 0.5f, (float)(bx + bw) + 0.5f,
+          (float)(by + bh) + 0.5f);
+    ov_pen(ED_COL_EDGE, ED_DASH_SOLID, 1);
+    ov_frame(bx, by, bx + bw, by + bh);
+    cmov2((float)(bx + 3), (float)(by + 2 + fh - down));
+    charstr((char *)o->text);
+}
+
+/* o[0 .. n-1] on the frame, as ed_ov_draw() draws them with X */
+static void overlays(ed_ogl *g, const ed_oitem *o, int n)
+{
+    int i, x0, y0, x1, y1;
+
+    /* the view's pixels, the top row first, each one's center on whole
+       numbers */
+    ortho2(-0.5f, (float)g->cam->w - 0.5f, (float)g->cam->h - 0.5f, -0.5f);
+    loadmatrix(ident);
+    zbuffer(FALSE);
+    setpattern(0);
+    for (i = 0; i < n; i++) {
+        switch (o[i].kind) {
+        case ED_OV_GLYPH:
+            ov_glyph(&o[i]);
+            continue;
+        case ED_OV_TEXT:
+            ov_text(g, &o[i]);
+            continue;
+        }
+        ov_pen(o[i].color, o[i].dash, o[i].width);
+        if (o[i].kind != ED_OV_RECT) {
+            ov_line(o[i].x0, o[i].y0, o[i].x1, o[i].y1);
+            continue;
+        }
+        x0 = o[i].x0 < o[i].x1 ? o[i].x0 : o[i].x1;
+        y0 = o[i].y0 < o[i].y1 ? o[i].y0 : o[i].y1;
+        x1 = o[i].x0 < o[i].x1 ? o[i].x1 : o[i].x0;
+        y1 = o[i].y0 < o[i].y1 ? o[i].y1 : o[i].y0;
+        ov_frame(x0, y0, x1, y1);
+    }
+    setlinestyle(0);
+    linewidth(1);
+}
+
 /* ---- the picture --------------------------------------------------- */
 
-void ed_og_end(ed_ogl *g, XImage *img)
+void ed_og_end(ed_ogl *g, const ed_oitem *o, int n)
 {
-    const unsigned long *s;
-    const unsigned long *lr, *lg, *lb;
-    unsigned long pix, v, m, top, c;
-    size_t need;
-    int w, h, x, y, i, b, xs, xn, bs, bn, bpp;
-    char *row;
-
     if (g->state == IDLE)
         return;
+    if (n > 0)
+        overlays(g, o, n);
     g->state = IDLE;
-    w = g->cam->w < img->width ? g->cam->w : img->width;
-    h = g->cam->h < img->height ? g->cam->h : img->height;
-    if (w <= 0 || h <= 0)
-        return;
-    need = (size_t)w * (size_t)h;
-    if (need > g->caprb) {
-        ed_free(g->rb);
-        g->rb = (unsigned long *)ed_malloc(need * sizeof *g->rb);
-        g->caprb = need;
-    }
-    readsource(SRC_BACK);
-    lrectread(0, 0, (Screencoord)(w - 1), (Screencoord)(h - 1),
-              (void *)g->rb);
-    /* each byte read back to its bits of the image's pixel */
-    for (i = 0; i < 3; i++) {
-        m = i == 0 ? img->red_mask : i == 1 ? img->green_mask
-                                            : img->blue_mask;
-        xs = low_bit(m, &xn);
-        bs = g->probed ? g->bs : 0;
-        bn = g->probed ? g->bn : 8;
-        top = (1UL << bn) - 1UL;
-        for (b = 0; b < 256; b++) {
-            c = (((unsigned long)b >> bs) & top) * 255UL / top;
-            c = xn <= 8 ? c >> (8 - xn) : c << (xn - 8);
-            g->lut[i][b] = c << xs;
-        }
-    }
-    lr = g->lut[0];
-    lg = g->lut[1];
-    lb = g->lut[2];
-    bpp = img->bits_per_pixel;
-    /* row 0 read back is the top row: ed_gv_matrix() turned y over */
-    for (y = 0; y < h; y++) {
-        s = g->rb + (size_t)y * (size_t)w;
-        row = img->data + (long)y * img->bytes_per_line;
-        for (x = 0; x < w; x++) {
-            v = s[x];           /* 0xAABBGGRR */
-            pix = lr[v & 0xFFUL] | lg[(v >> 8) & 0xFFUL] |
-                  lb[(v >> 16) & 0xFFUL];
-            /* r_xwire.c keeps the image in the host's byte order */
-            if (bpp == 32)
-                ((ed_u32 *)row)[x] = (ed_u32)pix;
-            else if (bpp == 16)
-                ((ed_u16 *)row)[x] = (ed_u16)pix;
-            else
-                XPutPixel(img, x, y, pix);
-        }
-    }
+    swapbuffers();
+}
+
+int ed_og_read(ed_ogl *g, int x, int y, int w, int h, unsigned char *rgb)
+{
+    ED_UNUSED(g);
+    ED_UNUSED(x);
+    ED_UNUSED(y);
+    ED_UNUSED(w);
+    ED_UNUSED(h);
+    ED_UNUSED(rgb);
+    return 0;
 }
 
 #else /* no IRIS GL: r_ogl.c has these calls */

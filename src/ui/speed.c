@@ -73,37 +73,71 @@ static int part_of(unsigned long pix, unsigned long mask)
     return (int)((pix & mask) * 255.0 / mask + 0.5);
 }
 
+/* A block of what the window shows, as R, G, B bytes in rgb.  X reads
+   it; 0: it can't. */
+static int block(Display *dpy, Window win, const Visual *vis, int x0,
+                 int y0, unsigned char *rgb)
+{
+    XImage *im;
+    unsigned long pix;
+    int x, y;
+
+    im = XGetImage(dpy, win, x0, y0, BLOCK, BLOCK, AllPlanes, ZPixmap);
+    if (im == NULL)
+        return 0;
+    for (y = 0; y < BLOCK; y++)
+        for (x = 0; x < BLOCK; x++, rgb += 3) {
+            pix = XGetPixel(im, x, y);
+            rgb[0] = (unsigned char)part_of(pix, vis->red_mask);
+            rgb[1] = (unsigned char)part_of(pix, vis->green_mask);
+            rgb[2] = (unsigned char)part_of(pix, vis->blue_mask);
+        }
+    XDestroyImage(im);
+    return 1;
+}
+
 /* Is what the window shows the picture that the CPU draws?  Some 3D
    libraries draw nothing on boards they don't know, and say nothing.
-   By the mean colors of blocks: few colors make patterns. */
-static int right(pict *p, Display *dpy, Window win, const Visual *vis)
+   By the mean colors of blocks: few colors make patterns.  OpenGL's
+   window is OpenGL's alone, also to read: OpenGL reads its picture,
+   all at once (a read is slow on some boards), and one it can't read
+   is taken as right. */
+static int right(pict *p, ed_backend *be, Display *dpy, Window win,
+                 const Visual *vis)
 {
-    ed_backend *sw = ed_sw_create(TW, TH);
-    const unsigned char *ref, *q;
-    XImage *im;
-    int w, h, bx, by, x, y, k, n = 0, good = 0;
-    unsigned long pix;
+    ed_backend *sw;
+    const unsigned char *ref, *q, *s;
+    unsigned char got[3 * BLOCK * BLOCK], *all = NULL;
+    int w, h, bx, by, x0, y0, x, y, k, n = 0, good = 0;
     long d[3];
 
+    if (ed_xw_ogl(be) != NULL) {
+        all = (unsigned char *)ed_malloc((size_t)TW * TH * 3);
+        if (!ed_xw_ogl_read(be, 0, 0, TW, TH, all)) {
+            ed_free(all);
+            return 1;
+        }
+    }
+    sw = ed_sw_create(TW, TH);
     draw(p, sw);
     ref = ed_sw_pixels(sw, &w, &h);
     for (by = 1; by < 10; by++)
         for (bx = 1; bx < 10; bx++) {
-            im = XGetImage(dpy, win, TW * bx / 10, TH * by / 10, BLOCK,
-                           BLOCK, AllPlanes, ZPixmap);
-            if (im == NULL)
+            x0 = TW * bx / 10;
+            y0 = TH * by / 10;
+            if (all == NULL && !block(dpy, win, vis, x0, y0, got))
                 continue;
             d[0] = d[1] = d[2] = 0;
-            for (y = 0; y < BLOCK; y++)
-                for (x = 0; x < BLOCK; x++) {
-                    pix = XGetPixel(im, x, y);
-                    q = ref + 3 * ((long)(TH * by / 10 + y) * w +
-                                   TW * bx / 10 + x);
-                    d[0] += part_of(pix, vis->red_mask) - q[0];
-                    d[1] += part_of(pix, vis->green_mask) - q[1];
-                    d[2] += part_of(pix, vis->blue_mask) - q[2];
+            for (y = 0; y < BLOCK; y++) {
+                s = all != NULL ? all + 3 * ((long)(y0 + y) * TW + x0)
+                                : got + 3 * y * BLOCK;
+                q = ref + 3 * ((long)(y0 + y) * w + x0);
+                for (x = 0; x < BLOCK; x++, s += 3, q += 3) {
+                    d[0] += s[0] - q[0];
+                    d[1] += s[1] - q[1];
+                    d[2] += s[2] - q[2];
                 }
-            XDestroyImage(im);
+            }
             for (k = 0; k < 3; k++)
                 if (d[k] > 48L * BLOCK * BLOCK ||
                     d[k] < -48L * BLOCK * BLOCK)
@@ -112,6 +146,7 @@ static int right(pict *p, Display *dpy, Window win, const Visual *vis)
             good += k == 3;
         }
     sw->close(sw);
+    ed_free(all);
     return n > 0 && good >= 0.85 * n;
 }
 
@@ -124,17 +159,19 @@ int ed_speed_child(const char *display, const char *what)
     ed_visinfo vi;
     ed_backend *be;
     VisualID id = 0;
+    ed_ovvis ov;
     Window win;
     XEvent ev;
     char why[120], vid[20];
     double t0, t = 0.0;
-    int scr, n, ok = 1, cpu = strcmp(what, "cpu") == 0;
+    int scr, n, hard, ok = 1, cpu = strcmp(what, "cpu") == 0;
 
     if (dpy == NULL)
         return 1;
     scr = DefaultScreen(dpy);
+    hard = ed_vis_overlay(dpy, scr, 0, &ov) ? 2 : 1;
     if (strcmp(what, "gl") == 0)
-        id = ed_og_visual(dpy, scr, 1);
+        id = ed_og_visual(dpy, scr, hard);
     else if (strcmp(what, "phigs") == 0)
         id = ed_ph_visual(dpy, scr, 1);
     else if (strcmp(what, "pex") == 0)
@@ -161,7 +198,7 @@ int ed_speed_child(const char *display, const char *what)
     be = ed_xw_create(dpy, win, vi.depth, &pal, TW, TH, NULL);
     why[0] = '\0';
     if (strcmp(what, "gl") == 0)
-        ok = ed_xw_use_ogl(be, 1, why, sizeof why);
+        ok = ed_xw_use_ogl(be, hard, why, sizeof why);
     else if (strcmp(what, "phigs") == 0)
         ok = ed_xw_use_phigs(be, why, sizeof why);
     else if (strcmp(what, "pex") == 0)
@@ -190,7 +227,7 @@ int ed_speed_child(const char *display, const char *what)
         draw(&p, be);
         t += ed_time_ms() - t0;
     }
-    if (!cpu && !right(&p, dpy, win, vi.visual))
+    if (!cpu && !right(&p, be, dpy, win, vi.visual))
         printf("%sno it draws another picture\n", TAG);
     else
         printf("%sms %.1f\n", TAG, t / n);
@@ -348,13 +385,29 @@ static int *mode_of(ed_app *a, int k)
     return k == T_GL ? &a->ogl : k == T_PHIGS ? &a->phigs : &a->pex;
 }
 
+/* SGI's boards with overlay planes: OpenGL is the one, if the board
+   draws (ed_og_visual, by the renderer).  On IMPACT and VPro real models
+   draw several times faster than on the CPU.  The test's house is too
+   small to show it, and a VPro's frames wait for the screen's refresh.
+   The Indy's XL24 (hard 2) is tested: much of its OpenGL is the CPU's. */
+static int sgi_gl(ed_app *a)
+{
+#ifdef OC_IRIX6
+    ed_ovvis ov;
+
+    return ed_vis_overlay(a->dpy, a->scr, 0, &ov) &&
+           ed_og_visual(a->dpy, a->scr, 1) != 0;
+#else
+    ED_UNUSED(a);
+    return 0;
+#endif
+}
+
 void ed_speed_pick(ed_app *a, int again)
 {
     char dir[1024], file[1100], key[700], why[200];
     double ms[T_N];
-    int use[T_N], k, n = 0, best, saves, sd;
-    Visual *sv;
-    unsigned long st;
+    int use[T_N], k, n = 0, best, saves;
     FILE *f;
 
     for (k = T_GL; k < T_N; k++) {
@@ -365,17 +418,10 @@ void ed_speed_pick(ed_app *a, int again)
     }
     if (n == 0)
         return;
-    /* Where the SGI backend (render/r_sgi.h) shows OpenGL's picture,
-       with the overlays in the overlay planes, OpenGL is the one, if
-       the board draws (ed_og_visual, by the renderer): from the XL24
-       to VPro, real models draw several times faster than on the CPU.
-       The test's house is too small to show it, and a VPro's frames
-       wait for the screen's refresh. */
-    if (use[T_GL] && ed_vis_sgi(a->dpy, a->scr, &sv, &sd, &st) &&
-        ed_og_visual(a->dpy, a->scr, 2) != 0) {
+    if (use[T_GL] && sgi_gl(a)) {
         if (a->verbose)
-            fprintf(stderr, "etchdown: OpenGL in the overlay planes' "
-                    "window: no speed test\n");
+            fprintf(stderr, "etchdown: OpenGL with overlay planes: no "
+                    "speed test\n");
         for (k = T_GL + 1; k < T_N; k++)
             *mode_of(a, k) = ED_HW_OFF;
         return;

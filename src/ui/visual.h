@@ -10,6 +10,7 @@
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include "render/overlay.h"
 
 typedef struct {
     Visual  *visual;
@@ -42,11 +43,10 @@ void ed_vis_choose(Display *dpy, int scr, const char *request,
 
 const char *ed_vis_class_name(int cls);
 
-/* The overlay visual for the SGI backend (render/r_sgi.h): the deepest
-   PseudoColor or GrayScale one in layer 1, of 4 planes or more, with a
-   transparent pixel (tpix).  0: none, or not an IRIX 6 build with
-   OpenGL, or ETCHDOWN_NOSGI is set: no SGI backend then. */
-int ed_vis_sgi(Display *dpy, int scr, Visual **vis, int *depth,
-               unsigned long *tpix);
+/* A visual for a window of overlays (render/overlay.h) over one of
+   visual under (0: in the image planes): PseudoColor or GrayScale, 4
+   planes or more, with a transparent pixel, in the next layer up, the
+   deepest there.  0: none, or ETCHDOWN_NOOVL is set (a test). */
+int ed_vis_overlay(Display *dpy, int scr, VisualID under, ed_ovvis *out);
 
 #endif

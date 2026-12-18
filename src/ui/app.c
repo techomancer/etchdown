@@ -772,6 +772,8 @@ static XtResource resources[] = {
     ED_RS("aboutSoft", about_soft, "software: X lines, CPU shading, %s"),
     /* when OpenGL or PEX draws faces: "PEX 5.1 (vendor)" */
     ED_RS("aboutHw", about_hw, "%s: faces and lines"),
+    /* what draws, where the overlays are in the overlay planes */
+    ED_RS("aboutOverlay", about_ovl, "%s, overlay planes"),
     { "showBed", "ShowBed", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, show_bed), XtRImmediate, (XtPointer)True },
     { "showScaleFigure", "ShowScaleFigure", XtRBoolean, sizeof(Boolean),
@@ -850,17 +852,6 @@ void ed_app_quit(ed_app *a)
     XFlush(a->dpy);
 }
 
-/* 1: the SGI backend (r_sgi.c) may show OpenGL's picture here, so the
-   XL24 will do for it (ed_og_visual's hard 2) */
-static int sgi_ok(Display *dpy, int scr)
-{
-    Visual *v;
-    int d;
-    unsigned long t;
-
-    return ed_vis_sgi(dpy, scr, &v, &d, &t);
-}
-
 /* usePex, useOpenGL, usePhigs: ED_HW_* */
 static int hw_mode(const char *s)
 {
@@ -877,6 +868,7 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
     Arg args[2];
     const char *req, *for_hw = NULL;
     VisualID id = 0;
+    ed_ovvis ov;
     int n;
 
     a->top = XtAppInitialize(&a->ctx, "EtchDown", NULL, 0, argc, argv,
@@ -933,7 +925,8 @@ int ed_app_init(ed_app *a, int *argc, char **argv)
         ed_speed_pick(a, a->speedtest);
     if (req == NULL && a->ogl != ED_HW_OFF &&
         (id = ed_og_visual(a->dpy, a->scr, a->ogl != ED_HW_AUTO ? 0 :
-                           sgi_ok(a->dpy, a->scr) ? 2 : 1)) != 0)
+                           ed_vis_overlay(a->dpy, a->scr, 0, &ov) ? 2
+                                                                  : 1)) != 0)
         for_hw = "OpenGL";
     else if (req == NULL && a->phigs != ED_HW_OFF &&
              (id = ed_ph_visual(a->dpy, a->scr, a->phigs == ED_HW_AUTO

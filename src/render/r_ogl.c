@@ -2,9 +2,8 @@
  * r_ogl.c - the model layer drawn by OpenGL (see r_ogl.h).
  *
  * The view: the camera's view and projection (glview.c, ed_gv_split)
- * map the world to clip space, with y turned over so that the first
- * row OpenGL reads back is the top row of the view (not when the
- * frames are shown: g->swap).  Faces
+ * map the world to clip space.  (They turn y over, for a picture that
+ * is read back top row first: turned back here.)  Faces
  * are pushed back a little (polygon offset; OpenGL 1.0 has none: the
  * faces get the far part of the depth range) so that their edges show
  * on them.  Faces are culled and colored here (with r_soft.c's colors);
@@ -36,12 +35,13 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard)
     return 0;
 }
 
-ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
-                   size_t n)
+ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
+                   XFontStruct *font, char *why, size_t n)
 {
     ED_UNUSED(dpy);
     ED_UNUSED(win);
     ED_UNUSED(vis);
+    ED_UNUSED(font);
     ed_strlcpy(why, "built without OpenGL", n);
     return NULL;
 }
@@ -56,12 +56,6 @@ int ed_og_soft(const ed_ogl *g)
 {
     ED_UNUSED(g);
     return 1;
-}
-
-int ed_og_shows(const ed_ogl *g)
-{
-    ED_UNUSED(g);
-    return 0;
 }
 
 void ed_og_begin(ed_ogl *g, const ed_camera *c, int style)
@@ -101,10 +95,22 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
     return 1;
 }
 
-void ed_og_end(ed_ogl *g, XImage *img)
+void ed_og_end(ed_ogl *g, const ed_oitem *o, int n)
 {
     ED_UNUSED(g);
-    ED_UNUSED(img);
+    ED_UNUSED(o);
+    ED_UNUSED(n);
+}
+
+int ed_og_read(ed_ogl *g, int x, int y, int w, int h, unsigned char *rgb)
+{
+    ED_UNUSED(g);
+    ED_UNUSED(x);
+    ED_UNUSED(y);
+    ED_UNUSED(w);
+    ED_UNUSED(h);
+    ED_UNUSED(rgb);
+    return 0;
 }
 
 void ed_og_close(ed_ogl *g)
@@ -119,6 +125,7 @@ void ed_og_close(ed_ogl *g)
 #include <GL/glx.h>
 #include "render/r_soft.h"
 #include "render/glview.h"
+#include "render/overlay.h"
 
 /* OpenGL 1.0 (IBM's on AIX 3) has no polygon offset: the faces get the
    far part of the depth range, the lines and dots the near part, as in
@@ -176,9 +183,6 @@ typedef struct {
     GLfloat  n[3];              /* the normal (lists, smooth faces) */
 } tvert;
 
-#define SLOW_READ 60.0          /* ms: reading a frame back this slow, */
-#define SLOW_N    2             /* this many times: show frames instead */
-
 struct ed_ogl {
     Display         *dpy;
     Window           win;
@@ -195,10 +199,9 @@ struct ed_ogl {
     int              captv;
     tvert            ex[EXTRA]; /* ... and the points the tessellator adds */
     int              nex;
-    unsigned char   *rb;        /* the view read back, RGBA */
-    size_t           caprb;
-    int              swap;      /* end() shows the frame: y not turned */
-    int              nslow;     /* slow reads back seen */
+    XFontStruct     *font;      /* the overlays' texts; NULL: none */
+    GLuint           glyphs;    /* ... its characters ffirst .. as lists */
+    int              ffirst, fcount;
     char             name[96];
     /* display lists */
     GLuint           lists;     /* NLIST lists, 0: none */
@@ -247,8 +250,8 @@ static const char *gls(GLenum what)
    Softgraphics ("IBM SoftRaster"), and the Indy's XL8 (NEWPORT: the
    board fills spans, the CPU does the rest, depth too); 2: the XL24
    (NEWPORT 24), the same but with a 12-bit double-buffered RGB visual
-   and overlay planes, which r_sgi.c takes on IRIX 6.  Either way no
-   faster than r_soft.c when the picture is read back. */
+   and overlay planes, so it can do without reading back.  Either way
+   no faster than r_soft.c when the picture is read back. */
 static int soft_renderer(const char *r)
 {
     if (strstr(r, "llvmpipe") != NULL || strstr(r, "softpipe") != NULL ||
@@ -427,12 +430,13 @@ static void free_og(ed_ogl *g)
     if (g->ctx != NULL) {
         if (g->lists != 0)
             glDeleteLists(g->lists, NLIST);
+        if (g->glyphs != 0)
+            glDeleteLists(g->glyphs, g->fcount);
         glXMakeCurrent(g->dpy, None, NULL);
         glXDestroyContext(g->dpy, g->ctx);
     }
     ed_free(g->tv);
     ed_free(g->tri);
-    ed_free(g->rb);
     ed_free(g);
 }
 
@@ -468,8 +472,29 @@ static void set_light(void)
     glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
 }
 
-ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
-                   size_t n)
+/* font's characters (those of one byte) as bitmaps in lists */
+static void use_font(ed_ogl *g, XFontStruct *font)
+{
+    int first, last;
+
+    if (font == NULL || font->min_byte1 != 0)
+        return;
+    first = (int)font->min_char_or_byte2;
+    last = font->max_char_or_byte2 > 255 ? 255
+                                         : (int)font->max_char_or_byte2;
+    if (last < first)
+        return;
+    g->glyphs = glGenLists(last - first + 1);
+    if (g->glyphs == 0)
+        return;
+    g->ffirst = first;
+    g->fcount = last - first + 1;
+    glXUseXFont(font->fid, first, g->fcount, g->glyphs);
+    g->font = font;
+}
+
+ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
+                   XFontStruct *font, char *why, size_t n)
 {
     XVisualInfo tmpl, *vi;
     int (*old)(Display *, XErrorEvent *);
@@ -535,7 +560,6 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
     }
 
     glDrawBuffer(GL_BACK);
-    glReadBuffer(GL_BACK);
     glDisable(GL_LIGHTING);
     glDisable(GL_CULL_FACE);
     glShadeModel(GL_SMOOTH);
@@ -545,12 +569,12 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
 #else
     FACES_DONE();
 #endif
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
     set_light();
     r = getenv("ETCHDOWN_GLLIST");      /* (a test: 0 never, 1 at once) */
     g->uselist = r == NULL ? 1 : strcmp(r, "0") == 0 ? 0 : 2;
     if (g->ltess != NULL && g->uselist > 0)
         g->lists = glGenLists(NLIST);
+    use_font(g, font);
 
     r = gls(GL_RENDERER);
     g->soft = soft_renderer(r);
@@ -567,17 +591,6 @@ const char *ed_og_name(const ed_ogl *g)
 int ed_og_soft(const ed_ogl *g)
 {
     return g->soft;
-}
-
-int ed_og_shows(const ed_ogl *g)
-{
-    return g->swap;
-}
-
-void ed_og_show(ed_ogl *g)
-{
-    g->swap = 1;
-    glEnable(GL_DITHER);
 }
 
 void ed_og_close(ed_ogl *g)
@@ -598,12 +611,10 @@ static void start(ed_ogl *g, const ed_pbatch *pb)
     /* the view in the model-view matrix: lighting is done in the eye's
        space (set_light()) */
     ed_gv_split(g->cam, nz, fz, p, v);
-    if (g->swap) {
-        p[1] = -p[1];           /* y up again: the frame is shown */
-        p[5] = -p[5];
-        p[9] = -p[9];
-        p[13] = -p[13];
-    }
+    p[1] = -p[1];               /* y up again: the frame is shown */
+    p[5] = -p[5];
+    p[9] = -p[9];
+    p[13] = -p[13];
     glMatrixMode(GL_PROJECTION);
     glLoadMatrixd(p);
     glMatrixMode(GL_MODELVIEW);
@@ -623,10 +634,7 @@ void ed_og_begin(ed_ogl *g, const ed_camera *c, int style)
     glViewport(0, 0, c->w, c->h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    if (g->swap)
-        glOrtho(0.0, (double)c->w, (double)c->h, 0.0, -1.0, 1.0);
-    else
-        glOrtho(0.0, (double)c->w, 0.0, (double)c->h, -1.0, 1.0);
+    glOrtho(0.0, (double)c->w, (double)c->h, 0.0, -1.0, 1.0);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glDisable(GL_DEPTH_TEST);
@@ -927,7 +935,7 @@ static int list_faces(ed_ogl *g, const ed_pbatch *pb)
         g->fstyle = g->style;
         g->fsky = sky;
     }
-    glFrontFace(ed_gv_ccw(g->cam) != g->swap ? GL_CCW : GL_CW);
+    glFrontFace(ed_gv_ccw(g->cam) ? GL_CW : GL_CCW);
     glCullFace(GL_BACK);
     glEnable(GL_CULL_FACE);
     if (lit)
@@ -1133,134 +1141,198 @@ int ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
     return !stop;
 }
 
+/* ---- the overlays -------------------------------------------------- */
+
+/* A pixel is the square from its number to the next: lines and dots go
+   through the middle of it. */
+#define MID(v) ((GLfloat)(v) + 0.5f)
+
+static void ov_pen(int col, int dash, int width)
+{
+    color(ed_sw_rgb(col));
+    if (dash == ED_DASH_SOLID) {
+        glDisable(GL_LINE_STIPPLE);
+    } else {
+        /* as overlay.c's dashes: 2 on 2 off, 12 on 4 off, 4 on 4 off */
+        glLineStipple(1, (GLushort)(dash == ED_DASH_LONG ? 0x0FFF
+                                    : dash == ED_DASH_SHORT ? 0x0F0F
+                                                            : 0x3333));
+        glEnable(GL_LINE_STIPPLE);
+    }
+    glLineWidth(width > 1 ? (GLfloat)width : 1.0f);
+}
+
+static void ov_line(int x0, int y0, int x1, int y1)
+{
+    glBegin(GL_LINES);
+    glVertex2f(MID(x0), MID(y0));
+    glVertex2f(MID(x1), MID(y1));
+    glEnd();
+    glBegin(GL_POINTS);         /* OpenGL leaves a line's last pixel out */
+    glVertex2f(MID(x1), MID(y1));
+    glEnd();
+}
+
+/* the pixels x0 .. x1, y0 .. y1: their outline */
+static void ov_frame(int x0, int y0, int x1, int y1)
+{
+    glBegin(GL_LINE_LOOP);
+    glVertex2f(MID(x0), MID(y0));
+    glVertex2f(MID(x1), MID(y0));
+    glVertex2f(MID(x1), MID(y1));
+    glVertex2f(MID(x0), MID(y1));
+    glEnd();
+}
+
+/* n corners q (x, y each) about a pixel's middle: filled in col, with
+   an outline in the edges' color */
+static void ov_shape(int col, int cx, int cy, const GLfloat *q, int n)
+{
+    int pass, i;
+
+    for (pass = 0; pass < 2; pass++) {
+        ov_pen(pass ? ED_COL_EDGE : col, ED_DASH_SOLID, 1);
+        glBegin(pass ? GL_LINE_LOOP : GL_POLYGON);
+        for (i = 0; i < n; i++)
+            glVertex2f(MID(cx) + q[2 * i], MID(cy) + q[2 * i + 1]);
+        glEnd();
+    }
+}
+
+static void ov_glyph(const ed_oitem *o)
+{
+    static const GLfloat round[24] = {      /* a circle of radius 1 */
+        1.0f, 0.0f, 0.866f, 0.5f, 0.5f, 0.866f, 0.0f, 1.0f, -0.5f, 0.866f,
+        -0.866f, 0.5f, -1.0f, 0.0f, -0.866f, -0.5f, -0.5f, -0.866f,
+        0.0f, -1.0f, 0.5f, -0.866f, 0.866f, -0.5f
+    };
+    GLfloat q[24], r = (GLfloat)ED_OV_RADIUS;
+    int i, ri = ED_OV_RADIUS, cx = o->x0, cy = o->y0;
+
+    switch (o->shape) {
+    case ED_GL_SQUARE:
+        q[0] = q[6] = q[1] = q[3] = -r;
+        q[2] = q[4] = q[5] = q[7] = r;
+        ov_shape(o->color, cx, cy, q, 4);
+        break;
+    case ED_GL_DIAMOND:
+        q[0] = q[4] = q[3] = q[7] = 0.0f;
+        q[1] = q[6] = -r - 1.0f;
+        q[2] = q[5] = r + 1.0f;
+        ov_shape(o->color, cx, cy, q, 4);
+        break;
+    case ED_GL_CROSS:
+        ov_pen(o->color, ED_DASH_SOLID, 2);
+        ov_line(cx - ri, cy - ri, cx + ri, cy + ri);
+        ov_line(cx - ri, cy + ri, cx + ri, cy - ri);
+        break;
+    default:
+        for (i = 0; i < 24; i++)
+            q[i] = round[i] * r;
+        ov_shape(o->color, cx, cy, q, 12);
+        break;
+    }
+}
+
+/* A tooltip: dark text in a pale box with a thin border, as overlay.c's */
+static void ov_text(ed_ogl *g, const ed_oitem *o)
+{
+    const char *t = o->text;
+    int len, bx, by, bw, bh;
+
+    if (g->font == NULL || t == NULL)
+        return;
+    len = (int)strlen(t);
+    ed_ov_tip(o, XTextWidth(g->font, t, len),
+              g->font->ascent + g->font->descent, g->cam->w, g->cam->h,
+              &bx, &by, &bw, &bh);
+    color(ed_sw_rgb(ED_COL_TIP));
+    glRecti(bx, by, bx + bw, by + bh);
+    ov_pen(ED_COL_EDGE, ED_DASH_SOLID, 1);
+    ov_frame(bx, by, bx + bw, by + bh);
+    /* from a place in the view, which OpenGL always takes, on to the
+       text's start: a text that starts off the view shows too.  (The
+       row at a bitmap's origin is the baseline's own, as X's.) */
+    glRasterPos2i(1, 1);
+    glBitmap(0, 0, 0.0f, 0.0f, (GLfloat)(bx + 2),
+             -(GLfloat)(by + 2 + g->font->ascent), NULL);
+    glListBase(g->glyphs - (GLuint)g->ffirst);
+    glCallLists(len, GL_UNSIGNED_BYTE, (const GLubyte *)t);
+    glListBase(0);
+}
+
+/* o[0 .. n-1] on the frame, as ed_ov_draw() draws them with X */
+static void overlays(ed_ogl *g, const ed_oitem *o, int n)
+{
+    int i, x0, y0, x1, y1;
+
+    glMatrixMode(GL_PROJECTION);
+    glLoadIdentity();
+    glOrtho(0.0, (double)g->cam->w, (double)g->cam->h, 0.0, -1.0, 1.0);
+    glMatrixMode(GL_MODELVIEW);
+    glLoadIdentity();
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_POLYGON_STIPPLE);
+    for (i = 0; i < n; i++) {
+        switch (o[i].kind) {
+        case ED_OV_GLYPH:
+            ov_glyph(&o[i]);
+            continue;
+        case ED_OV_TEXT:
+            ov_text(g, &o[i]);
+            continue;
+        }
+        ov_pen(o[i].color, o[i].dash, o[i].width);
+        if (o[i].kind != ED_OV_RECT) {
+            ov_line(o[i].x0, o[i].y0, o[i].x1, o[i].y1);
+            continue;
+        }
+        x0 = o[i].x0 < o[i].x1 ? o[i].x0 : o[i].x1;
+        y0 = o[i].y0 < o[i].y1 ? o[i].y0 : o[i].y1;
+        x1 = o[i].x0 < o[i].x1 ? o[i].x1 : o[i].x0;
+        y1 = o[i].y0 < o[i].y1 ? o[i].y1 : o[i].y0;
+        ov_frame(x0, y0, x1, y1);
+    }
+    glDisable(GL_LINE_STIPPLE);
+    glLineWidth(1.0f);
+}
+
 /* ---- the picture --------------------------------------------------- */
 
-static int low_bit(unsigned long m, int *bits)
+void ed_og_end(ed_ogl *g, const ed_oitem *o, int n)
 {
-    int s = 0;
-
-    *bits = 0;
-    if (m == 0)
-        return 0;
-    while (!(m & 1UL)) {
-        m >>= 1;
-        s++;
-    }
-    while (m & 1UL) {
-        m >>= 1;
-        (*bits)++;
-    }
-    return s;
-}
-
-/* the 8-bit color value v in n bits: n < 8 drops low bits, n > 8 (a
-   30-bit visual has 10) copies the high ones down, so 255 is all ones */
-static unsigned long widen(unsigned v, int n)
-{
-    if (n <= 8)
-        return v >> (8 - n);
-    if (n >= 16)
-        return (unsigned long)v << (n - 8);
-    return (unsigned long)v << (n - 8) | v >> (16 - n);
-}
-
-/* 1: img's pixels are 0 R G B in memory (32 bits, 8 a color, the high
-   byte first): OpenGL's R G B A bytes, one byte on, are its pixels */
-static int rgb_order(const XImage *img)
-{
-    return img->bits_per_pixel == 32 && img->byte_order == MSBFirst &&
-           img->red_mask == 0xFF0000UL && img->green_mask == 0xFF00UL &&
-           img->blue_mask == 0xFFUL && img->bytes_per_line % 4 == 0;
-}
-
-/* Read w x h straight into img (rgb_order).  Each pixel's alpha lands
-   in the unused high byte of the next one, which X ignores.  The last
-   pixel goes apart, so that its alpha does not go past the image.
-   (Asking for alpha 0 with glPixelTransfer costs 7 times the time on
-   HP's.) */
-static void read_direct(XImage *img, int w, int h)
-{
-    char *last = img->data + (long)(h - 1) * img->bytes_per_line;
-    unsigned char px[4];
-
-    glPixelStorei(GL_PACK_ROW_LENGTH, img->bytes_per_line / 4);
-    if (h > 1)
-        glReadPixels(0, 0, w, h - 1, GL_RGBA, GL_UNSIGNED_BYTE,
-                     img->data + 1);
-    if (w > 1)
-        glReadPixels(0, h - 1, w - 1, 1, GL_RGBA, GL_UNSIGNED_BYTE,
-                     last + 1);
-    glReadPixels(w - 1, h - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    memcpy(last + 4 * (w - 1) + 1, px, 3);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    img->data[0] = 0;
-}
-
-/* Read w x h into img, a byte at a time to its bits */
-static void read_convert(ed_ogl *g, XImage *img, int w, int h)
-{
-    const unsigned char *s;
-    unsigned long pix, lut[3][256];
-    size_t need;
-    int x, y, i, v, sh, n, bpp;
-    char *row;
-
-    need = (size_t)w * (size_t)h * 4;
-    if (need > g->caprb) {
-        ed_free(g->rb);
-        g->rb = (unsigned char *)ed_malloc(need);
-        g->caprb = need;
-    }
-    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, g->rb);
-    /* each byte read back to its bits of the image's pixel */
-    for (i = 0; i < 3; i++) {
-        sh = low_bit(i == 0 ? img->red_mask : i == 1 ? img->green_mask
-                                                  : img->blue_mask, &n);
-        for (v = 0; v < 256; v++)
-            lut[i][v] = widen((unsigned)v, n) << sh;
-    }
-    bpp = img->bits_per_pixel;
-    /* row 0 read back is the top row: ed_gv_matrix() turned y over */
-    for (y = 0; y < h; y++) {
-        s = g->rb + (size_t)y * (size_t)w * 4;
-        row = img->data + (long)y * img->bytes_per_line;
-        for (x = 0; x < w; x++, s += 4) {
-            pix = lut[0][s[0]] | lut[1][s[1]] | lut[2][s[2]];
-            /* r_xwire.c keeps the image in the host's byte order */
-            if (bpp == 32)
-                ((ed_u32 *)row)[x] = (ed_u32)pix;
-            else if (bpp == 16)
-                ((ed_u16 *)row)[x] = (ed_u16)pix;
-            else
-                XPutPixel(img, x, y, pix);
-        }
-    }
-}
-
-void ed_og_end(ed_ogl *g, XImage *img)
-{
-    double t;
-    int w, h;
-
     if (g->state == IDLE)
         return;
+    if (n > 0)
+        overlays(g, o, n);
     g->state = IDLE;
-    if (g->swap) {
-        glXSwapBuffers(g->dpy, g->win);
-        return;
-    }
-    w = g->cam->w < img->width ? g->cam->w : img->width;
-    h = g->cam->h < img->height ? g->cam->h : img->height;
-    if (w <= 0 || h <= 0)
-        return;
+    glXSwapBuffers(g->dpy, g->win);
+}
+
+int ed_og_read(ed_ogl *g, int x, int y, int w, int h, unsigned char *rgb)
+{
+    unsigned char *a, *b, t;
+    int row, i;
+
+    if (g->cam == NULL || w <= 0 || h <= 0 || x < 0 || y < 0 ||
+        x + w > g->cam->w || y + h > g->cam->h)
+        return 0;
     glFinish();
-    t = ed_time_ms();
-    if (rgb_order(img))
-        read_direct(img, w, h);
-    else
-        read_convert(g, img, w, h);
-    if (ed_time_ms() - t > SLOW_READ && ++g->nslow >= SLOW_N)
-        g->swap = 1;            /* from the next frame on */
+    glReadBuffer(GL_FRONT);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(x, g->cam->h - y - h, w, h, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+    glReadBuffer(GL_BACK);
+    /* OpenGL's first row is the bottom one */
+    for (row = 0; row < h / 2; row++) {
+        a = rgb + (size_t)row * (size_t)w * 3;
+        b = rgb + (size_t)(h - 1 - row) * (size_t)w * 3;
+        for (i = 0; i < 3 * w; i++) {
+            t = a[i];
+            a[i] = b[i];
+            b[i] = t;
+        }
+    }
+    return glGetError() == GL_NO_ERROR;
 }
 
 #else /* ED_HAVE_IGL: r_igl.c */

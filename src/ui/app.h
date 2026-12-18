@@ -72,6 +72,7 @@ typedef struct {
     String about_soft;                  /* its rendering line */
     String about_hw;                    /* ... when OpenGL or PEX
                                            draws */
+    String about_ovl;                   /* ... with overlay planes */
     String mat_lib;                     /* "Name RRGGBB, ..." (matwin.c) */
     int    show_bed;                    /* View > Printer Bed at start */
     int    show_figure;                 /* View > Banana for Scale */

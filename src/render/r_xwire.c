@@ -23,12 +23,21 @@
  * drawn by the server's PEX in a hidden buffer of the window, which
  * compose() shows, with the overlays on it; X-ray and Back Edges stay
  * r_soft's.
- * With OpenGL (ed_xw_use_ogl), the same are drawn by OpenGL in the
- * window's back buffer, which compose() reads into the image.  With
- * PHIGS (ed_xw_use_phigs), by PHIGS in the window itself, where the
- * picture stays: reading a window back is slow on HP's boards (240 ms
- * for 800 x 560 on a VISUALIZE-FXE).  The overlays are drawn on it,
+ * With PHIGS (ed_xw_use_phigs), by PHIGS in the window itself, where
+ * the picture stays: reading a window back is slow on HP's boards (240
+ * ms for 800 x 560 on a VISUALIZE-FXE).  The overlays are drawn on it,
  * and PHIGS draws the frame again to take them away.
+ *
+ * With OpenGL (ed_xw_use_ogl), the same and Wireframe are drawn by
+ * OpenGL in a window of its own (glw): a child of the viewport window
+ * that covers it.  X never draws in that one (r_ogl.h says why): it
+ * is mapped while OpenGL's picture shows, and unmapped while the
+ * CPU's (X-ray, Back Edges) shows in the viewport window under it.
+ * OpenGL draws the overlays on its frames itself.
+ *
+ * With overlay planes too (ed_xw_use_ovl): the overlays go into a window
+ * of their own in them (overlay.c), whoever drew the picture.  A moving
+ * overlay then touches no picture.
  *
  * The Pixmap "back" is made only when there are overlays, and holds
  * model layer + overlays.  The window shows one of the three (ON_*), so
@@ -53,6 +62,7 @@
 #include <X11/extensions/XShm.h>
 #endif
 #include "render/r_xwire.h"
+#include "render/overlay.h"
 #include "render/r_soft.h"
 #include "render/r_pex.h"
 #include "render/r_ogl.h"
@@ -64,14 +74,13 @@
 
 #define CHUNK 512               /* segments per XDrawSegments + poll */
 #define PGUARD 2000.0           /* polygons clip to the view + this */
-#define GLYPH 4                 /* inference glyph radius, pixels */
 #define MAXR 48                 /* rectangles of one update */
 #define MAXCL 200               /* ... of one clip list */
 
 /* where pixels come from: nothing yet, the model Pixmap (Wireframe), the
    back Pixmap (with overlays), the rasterizer's image, the window itself
-   (PHIGS, PEX, and OpenGL where it shows its frames: win_compose()),
-   the rasterizer's picture moved (xw_again()) */
+   (PHIGS, PEX; for OpenGL its own window, glw: win_compose()), the
+   rasterizer's picture moved (xw_again()) */
 enum { ON_NONE, ON_MODEL, ON_BACK, ON_IMAGE, ON_WIN, ON_MOVED };
 
 /* a picture in the display's format */
@@ -90,7 +99,8 @@ typedef struct {
     int              depth, w, h;
     Pixmap           model, back;
     int              show;      /* ON_*: what present() puts on the window */
-    GC               gc;
+    ed_pen           pen;
+    GC               gc;        /* ... its GC */
     ed_xpal         *pal;
     const ed_camera *cam;
     const ed_bg     *bg;
@@ -111,9 +121,6 @@ typedef struct {
     const ed_pbatch *wpb;       /* Wireframe as a stand-in: the faces, */
     unsigned char   *far;       /* ... 1: turned away, on a closed solid */
     int              capfar;
-
-    unsigned long    g_pix;     /* GC state, to skip repeated requests */
-    int              g_dash, g_width;
 
     Pixmap           dots;      /* selected-face stipple */
     XFontStruct     *font;      /* tooltips; NULL: none */
@@ -157,10 +164,13 @@ typedef struct {
 
     ed_ogl          *og;        /* OpenGL, if it draws here (r_ogl.h) */
     int              oglf;      /* this frame's model layer is OpenGL's */
-    int              glimg;     /* the image holds OpenGL's picture */
+    Window           glw;       /* ... its own window, over all of win */
+    int              glup;      /* ... which is mapped */
 
     ed_phigs        *ph;        /* PHIGS, if it draws here (r_phigs.h) */
     int              phf;       /* this frame's model layer is PHIGS's */
+
+    ed_ovwin        *ow;        /* the overlays' own window, if any */
 
     ed_painter      *pnt;       /* quick frames: the order of the faces */
     int              quick;     /* the next frame is one */
@@ -182,26 +192,7 @@ typedef struct {
 
 static void set_pen(xwire *x, unsigned long pix, int dash, int width)
 {
-    static char dot[2] = { 2, 3 }, lng[2] = { 10, 4 }, sht[2] = { 4, 4 };
-    char *d;
-
-    if (width <= 1)
-        width = 0;              /* X "thin" lines: the fast path */
-    if (pix != x->g_pix) {
-        XSetForeground(x->dpy, x->gc, pix);
-        x->g_pix = pix;
-    }
-    if (dash == x->g_dash && width == x->g_width)
-        return;
-    if (dash != ED_DASH_SOLID && dash != x->g_dash) {
-        d = dash == ED_DASH_LONG ? lng : dash == ED_DASH_SHORT ? sht : dot;
-        XSetDashes(x->dpy, x->gc, 0, d, 2);
-    }
-    XSetLineAttributes(x->dpy, x->gc, (unsigned int)width,
-                       dash == ED_DASH_SOLID ? LineSolid : LineOnOffDash,
-                       CapButt, JoinMiter);
-    x->g_dash = dash;
-    x->g_width = width;
+    ed_pen_set(&x->pen, pix, dash, width);
 }
 
 static void free_maps(xwire *x)
@@ -508,6 +499,18 @@ static void blit(xwire *x, int from, Drawable to, const int *r)
     }
 }
 
+/* The server has done all that was asked of OpenGL's window (it is
+   mapped, or has its new size), and OpenGL draws all of it now: the
+   Expose events that made are dropped, or it would be drawn twice. */
+static void gl_seen(xwire *x)
+{
+    XEvent ev;
+
+    XSync(x->dpy, False);
+    while (XCheckWindowEvent(x->dpy, x->glw, ExposureMask, &ev))
+        ;
+}
+
 static void no_uni(unsigned long *u, int n)
 {
     while (n-- > 0)
@@ -527,8 +530,14 @@ static void xw_resize(ed_backend *b, int w, int h)
     free_maps(x);
     x->model = XCreatePixmap(x->dpy, x->win, (unsigned int)w,
                              (unsigned int)h, (unsigned int)x->depth);
-    x->w = w;
-    x->h = h;
+    x->w = x->pen.w = w;
+    x->h = x->pen.h = h;
+    if (x->glw != None) {
+        XResizeWindow(x->dpy, x->glw, (unsigned int)w, (unsigned int)h);
+        gl_seen(x);             /* a frame of the new size comes now */
+    }
+    if (x->ow != NULL)
+        ed_ow_resize(x->ow, w, h);
     x->cov = (unsigned char *)ed_calloc((size_t)ED_TILES(w) *
                                         (size_t)ED_TILES(h), 1);
     x->uni = (unsigned long *)ed_malloc((size_t)ED_TILES(w) *
@@ -547,12 +556,31 @@ static void xw_resize(ed_backend *b, int w, int h)
 }
 
 /* Does a frame of b's style go to OpenGL, PHIGS or PEX?  X-ray and
-   hidden edges are r_soft's alone. */
+   hidden edges are r_soft's alone.  OpenGL draws Wireframe too: its
+   window then stays up when the style changes. */
 static int by_hw(const xwire *x, const ed_backend *b)
 {
-    return (x->og != NULL || x->ph != NULL || x->px != NULL) &&
-           b->style != ED_STYLE_WIRE && !b->xray && !b->backedges &&
-           !x->pal->mono;
+    if (b->xray || b->backedges || x->pal->mono)
+        return 0;
+    if (b->style == ED_STYLE_WIRE)
+        return x->og != NULL;
+    return x->og != NULL || x->ph != NULL || x->px != NULL;
+}
+
+/* OpenGL's window up (it covers the viewport window, where X draws) or
+   down.  Up: before OpenGL draws, as it draws nothing in a window that
+   is not on the screen.  Down: before X shows a picture. */
+static void gl_up(xwire *x, int up)
+{
+    if (x->glw == None || x->glup == up)
+        return;
+    x->glup = up;
+    if (!up) {
+        XUnmapWindow(x->dpy, x->glw);
+        return;
+    }
+    XMapWindow(x->dpy, x->glw);
+    gl_seen(x);                 /* the frame comes now */
 }
 
 static int xw_part(ed_backend *b, const ed_camera *c, const ed_pbatch *pb,
@@ -607,7 +635,7 @@ static void fill(xwire *x, unsigned long pix, int y0, int y1)
         y1 = x->h;
     if (y1 <= y0)
         return;
-    set_pen(x, pix, x->g_dash, x->g_width);
+    set_pen(x, pix, x->pen.g_dash, x->pen.g_width);
     XFillRectangle(x->dpy, x->mdst, x->gc, 0, y0, (unsigned int)x->w,
                    (unsigned int)(y1 - y0));
 }
@@ -749,6 +777,7 @@ static int xw_again(ed_backend *b, double s, double ox, double oy)
     y1 = (int)ED_MIN(oy + s * x->h + 0.5, (double)x->h);
     if (x0 >= x1 || y0 >= y1)
         return 0;
+    gl_up(x, 0);
     if (fabs(s - 1.0) < 1e-6) {
         x1 = ED_MIN(dx + x->w, x->w);
         y1 = ED_MIN(dy + x->h, x->h);
@@ -758,6 +787,8 @@ static int xw_again(ed_backend *b, double s, double ox, double oy)
             return 0;
         put(x, &x->big, x->win, x0, y0, x0, y0, x1 - x0, y1 - y0);
     }
+    if (x->ow != NULL)
+        ed_ow_show(x->ow, NULL, 0);
     /* above, below, left and right of it */
     if (y0 > 0)
         band(&r[n++], 0, 0, x->w, y0);
@@ -802,6 +833,7 @@ static void xw_begin(ed_backend *b, const ed_camera *c, const ed_bg *bg)
     hrz = bg->horizon < -1.0 ? -1 : bg->horizon > x->h + 1.0 ? x->h + 1
                                                        : (int)bg->horizon;
     if (x->oglf) {
+        gl_up(x, 1);
         ed_og_begin(x->og, c, b->style);
         og_sky(x, bg);
         x->pend = 1;
@@ -1027,6 +1059,8 @@ static void xw_faces(ed_backend *b, const ed_pbatch *pb)
 
     if (x->paint)
         return;                 /* xw_quick() has them */
+    if (x->oglf && b->style == ED_STYLE_WIRE)
+        return;
     if (x->oglf)
         ed_og_faces(x->og, pb);
     else if (x->phf)
@@ -1114,8 +1148,18 @@ static int flush(xwire *x, int n)
              x->b.poll(x->b.poll_arg));
 }
 
+/* OpenGL, PHIGS or PEX drew lines.  Stopped (ok 0), what there is of
+   the frame is never shown. */
+static int hw_lines(xwire *x, int ok)
+{
+    if (!ok)
+        x->pend = 0;
+    return ok;
+}
+
 static int xw_lines(ed_backend *b, const ed_lbatch *lb)
 {
+    int (*poll)(void *) = b->interruptible ? b->poll : NULL;
     xwire *x = (xwire *)b;
     const ed_camera *c = x->cam;
     double *v, sx, sy, o[4];
@@ -1130,14 +1174,11 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
         return 1;
     }
     if (x->oglf)
-        return ed_og_lines(x->og, lb, b->interruptible ? b->poll : NULL,
-                           b->poll_arg);
+        return hw_lines(x, ed_og_lines(x->og, lb, poll, b->poll_arg));
     if (x->phf)
-        return ed_ph_lines(x->ph, lb, b->interruptible ? b->poll : NULL,
-                           b->poll_arg);
+        return hw_lines(x, ed_ph_lines(x->ph, lb, poll, b->poll_arg));
     if (x->pexf)
-        return ed_px_lines(x->px, lb, b->interruptible ? b->poll : NULL,
-                           b->poll_arg);
+        return hw_lines(x, ed_px_lines(x->px, lb, poll, b->poll_arg));
     if (x->raster) {
         x->sw->lines(x->sw, lb);
         return !(b->interruptible && b->poll != NULL &&
@@ -1207,162 +1248,6 @@ static int xw_lines(ed_backend *b, const ed_lbatch *lb)
     return flush(x, n);
 }
 
-static void glyph(xwire *x, Drawable d, const ed_oitem *o)
-{
-    unsigned long fg = x->pal->pix[o->color], ink = x->pal->pix[ED_COL_EDGE];
-    int r = GLYPH, cx = o->x0, cy = o->y0;
-    XPoint p[5];
-
-    switch (o->shape) {
-    case ED_GL_SQUARE:
-        set_pen(x, fg, ED_DASH_SOLID, 1);
-        XFillRectangle(x->dpy, d, x->gc, cx - r, cy - r,
-                       (unsigned int)(2 * r), (unsigned int)(2 * r));
-        set_pen(x, ink, ED_DASH_SOLID, 1);
-        XDrawRectangle(x->dpy, d, x->gc, cx - r, cy - r,
-                       (unsigned int)(2 * r), (unsigned int)(2 * r));
-        break;
-    case ED_GL_DIAMOND:
-        p[0].x = (short)cx;
-        p[0].y = (short)(cy - r - 1);
-        p[1].x = (short)(cx + r + 1);
-        p[1].y = (short)cy;
-        p[2].x = (short)cx;
-        p[2].y = (short)(cy + r + 1);
-        p[3].x = (short)(cx - r - 1);
-        p[3].y = (short)cy;
-        p[4] = p[0];
-        set_pen(x, fg, ED_DASH_SOLID, 1);
-        XFillPolygon(x->dpy, d, x->gc, p, 4, Convex, CoordModeOrigin);
-        set_pen(x, ink, ED_DASH_SOLID, 1);
-        XDrawLines(x->dpy, d, x->gc, p, 5, CoordModeOrigin);
-        break;
-    case ED_GL_CROSS:
-        set_pen(x, fg, ED_DASH_SOLID, 2);
-        XDrawLine(x->dpy, d, x->gc, cx - r, cy - r, cx + r, cy + r);
-        XDrawLine(x->dpy, d, x->gc, cx - r, cy + r, cx + r, cy - r);
-        break;
-    default:
-        set_pen(x, fg, ED_DASH_SOLID, 1);
-        XFillArc(x->dpy, d, x->gc, cx - r, cy - r,
-                 (unsigned int)(2 * r), (unsigned int)(2 * r), 0, 360 * 64);
-        set_pen(x, ink, ED_DASH_SOLID, 1);
-        XDrawArc(x->dpy, d, x->gc, cx - r, cy - r,
-                 (unsigned int)(2 * r), (unsigned int)(2 * r), 0, 360 * 64);
-        break;
-    }
-}
-
-/* where a tooltip goes: its box */
-static int text_box(const xwire *x, const ed_oitem *o, int *bx, int *by,
-                    int *tw, int *th)
-{
-    if (x->font == NULL || o->text == NULL)
-        return 0;
-    *tw = XTextWidth(x->font, o->text, (int)strlen(o->text)) + 6;
-    *th = x->font->ascent + x->font->descent + 4;
-    *bx = o->x0;
-    *by = o->y0;
-    if (*bx + *tw > x->w)
-        *bx = x->w - *tw - 1;       /* keep it on the screen */
-    if (*by + *th > x->h)
-        *by = x->h - *th - 1;
-    return 1;
-}
-
-/* A tooltip: dark text in a pale box with a thin border (UX_SPEC 4.1). */
-static void text(xwire *x, Drawable d, const ed_oitem *o)
-{
-    int tw, th, bx, by;
-
-    if (!text_box(x, o, &bx, &by, &tw, &th))
-        return;
-    set_pen(x, x->pal->pix[ED_COL_TIP], ED_DASH_SOLID, 1);
-    XFillRectangle(x->dpy, d, x->gc, bx, by, (unsigned int)tw,
-                   (unsigned int)th);
-    set_pen(x, x->pal->pix[ED_COL_EDGE], ED_DASH_SOLID, 1);
-    XDrawRectangle(x->dpy, d, x->gc, bx, by, (unsigned int)tw,
-                   (unsigned int)th);
-    XDrawString(x->dpy, d, x->gc, bx + 3, by + 2 + x->font->ascent,
-                o->text, (int)strlen(o->text));
-}
-
-/* the box around all the overlays, in r (x, y, w, h; w 0 if none) */
-static void ov_box(const xwire *x, const ed_oitem *o, int n, int *r)
-{
-    int x0 = 32767, y0 = 32767, x1 = -32768, y1 = -32768;
-    int i, a0, b0, a1, b1, pad, tw, th;
-
-    for (i = 0; i < n; i++) {
-        switch (o[i].kind) {
-        case ED_OV_GLYPH:
-            a0 = o[i].x0 - GLYPH - 3;
-            b0 = o[i].y0 - GLYPH - 3;
-            a1 = o[i].x0 + GLYPH + 3;
-            b1 = o[i].y0 + GLYPH + 3;
-            break;
-        case ED_OV_TEXT:
-            if (!text_box(x, &o[i], &a0, &b0, &tw, &th))
-                continue;
-            a1 = a0 + tw + 1;
-            b1 = b0 + th + 1;
-            a0--;
-            b0--;
-            break;
-        default:
-            pad = o[i].width / 2 + 2;
-            a0 = ED_MIN(o[i].x0, o[i].x1) - pad;
-            b0 = ED_MIN(o[i].y0, o[i].y1) - pad;
-            a1 = ED_MAX(o[i].x0, o[i].x1) + pad;
-            b1 = ED_MAX(o[i].y0, o[i].y1) + pad;
-            break;
-        }
-        x0 = ED_MIN(x0, a0);
-        y0 = ED_MIN(y0, b0);
-        x1 = ED_MAX(x1, a1);
-        y1 = ED_MAX(y1, b1);
-    }
-    x0 = ED_MAX(x0, 0);
-    y0 = ED_MAX(y0, 0);
-    x1 = ED_MIN(x1, x->w - 1);
-    y1 = ED_MIN(y1, x->h - 1);
-    r[0] = x0;
-    r[1] = y0;
-    r[2] = x1 >= x0 && y1 >= y0 ? x1 - x0 + 1 : 0;
-    r[3] = x1 >= x0 && y1 >= y0 ? y1 - y0 + 1 : 0;
-}
-
-/* the overlays o[0 .. n-1], drawn in d */
-static void overlays(xwire *x, Drawable d, const ed_oitem *o, int n)
-{
-    int i, x0, y0, x1, y1;
-
-    for (i = 0; i < n; i++) {
-        switch (o[i].kind) {
-        case ED_OV_GLYPH:
-            glyph(x, d, &o[i]);
-            continue;
-        case ED_OV_TEXT:
-            text(x, d, &o[i]);
-            continue;
-        }
-        set_pen(x, x->pal->pix[o[i].color], o[i].dash, o[i].width);
-        x0 = o[i].x0 < o[i].x1 ? o[i].x0 : o[i].x1;
-        y0 = o[i].y0 < o[i].y1 ? o[i].y0 : o[i].y1;
-        x1 = o[i].x0 < o[i].x1 ? o[i].x1 : o[i].x0;
-        y1 = o[i].y0 < o[i].y1 ? o[i].y1 : o[i].y0;
-        if (o[i].kind == ED_OV_RECT)
-            XDrawRectangle(x->dpy, d, x->gc, x0, y0,
-                           (unsigned int)(x1 - x0), (unsigned int)(y1 - y0));
-        else
-            XDrawLine(x->dpy, d, x->gc, o[i].x0, o[i].y0, o[i].x1, o[i].y1);
-    }
-}
-
-/* compose() when PHIGS, PEX or OpenGL (ed_og_shows) shows its frames
-   in the window: show the new one, then the overlays on it.  To take
-   old overlays away, PHIGS draws its frame again; the others need a
-   new frame (see r_pex.h). */
 /* ---- quick frames ------------------------------------------------- */
 
 /* pixel k spans k .. k + 1, as in r_soft.c; X has its center at k */
@@ -1689,32 +1574,43 @@ static int xw_prep(ed_backend *b, const ed_pbatch *pb)
 
 /* ---- composing ----------------------------------------------------- */
 
+/* compose() when PHIGS, PEX or OpenGL shows its frames in a window:
+   show the new one, with the overlays on it (n 0 where they have a
+   window of their own).  To take old overlays away, PHIGS draws its
+   frame again; the others need a new frame (see r_pex.h).  OpenGL
+   draws its overlays itself, before the frame shows: for new ones it
+   needs a new frame too. */
 static void win_compose(xwire *x, const ed_oitem *o, int n)
 {
+    int drawn = 0;
+
     if (x->pend) {
         if (x->phf) {
             ed_ph_end(x->ph);
         } else if (x->pexf) {
             ed_px_end(x->px);
+            /* before the buffer shows: they don't blink */
+            ed_ov_draw(&x->pen, ed_px_target(x->px), o, n);
+            drawn = 1;
             ed_px_show(x->px);
         } else {
-            ed_og_end(x->og, NULL);
+            ed_og_end(x->og, o, n);
+            drawn = 1;
         }
     } else if (x->onwin == ON_WIN && x->phf) {
         if (x->winov)
             ed_ph_redraw(x->ph);
-    } else if (x->onwin != ON_WIN || x->winov) {
+    } else if (x->onwin != ON_WIN || x->winov || (x->oglf && n > 0)) {
         x->b.redo = 1;
         return;
     }
     x->pend = 0;
     x->mchg = 0;
     x->winov = n > 0;
-    if (n > 0)
-        overlays(x, x->win, o, n);
+    if (n > 0 && !drawn)
+        ed_ov_draw(&x->pen, x->win, o, n);
     x->onwin = x->show = ON_WIN;
     x->back_ok = x->have_ovb = 0;
-    x->glimg = 0;
     x->npr = 0;
     x->full = 0;
 }
@@ -1728,7 +1624,11 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
         paint_all(x);
         x->paint = 0;
     }
-    if (x->phf || x->pexf || (x->oglf && ed_og_shows(x->og))) {
+    if (x->ow != NULL) {
+        ed_ow_show(x->ow, o, n);
+        n = 0;                  /* none on the picture */
+    }
+    if (x->phf || x->pexf || x->oglf) {
         win_compose(x, o, n);
         return;
     }
@@ -1737,17 +1637,6 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
     all[3] = x->h;
     x->npr = 0;
     x->full = x->mchg == 1 || x->nopart;
-    if (x->oglf && x->pend) {
-        /* OpenGL's picture into the image, all of it */
-        if (x->sw == NULL)
-            x->sw = ed_sw_create(x->w, x->h);   /* make_image() sets it */
-        make_image(x);
-        if (x->pic.im != NULL)
-            ed_og_end(x->og, x->pic.im);
-        x->pend = 0;
-        x->full = 1;
-        x->glimg = 1;
-    }
     if (x->mchg == 3) {
         n0 = ED_TILES(x->w) * ED_TILES(x->h);
         for (i = 0; i < n0; i++) {
@@ -1765,11 +1654,9 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
     if (x->raster && x->pending) {
         image_rects(x);             /* what changed, into pr */
         x->pending = 0;
-        x->glimg = 0;
     }
     x->mchg = 0;
-    src = x->raster || x->oglf ? ON_IMAGE : ON_MODEL;   /* the model
-                                                           layer */
+    src = x->raster ? ON_IMAGE : ON_MODEL;      /* the model layer */
 
     if (n <= 0) {
         /* the window may still show overlays: their box again */
@@ -1789,7 +1676,7 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
                                 (unsigned int)x->h, (unsigned int)x->depth);
         x->back_ok = 0;
     }
-    ov_box(x, o, n, nb);
+    ed_ov_box(&x->pen, o, n, nb);
     if (!x->back_ok || x->full || x->backsrc != src) {
         blit(x, src, x->back, all);
         x->back_ok = 0;
@@ -1801,7 +1688,7 @@ static void xw_compose(ed_backend *b, const ed_oitem *o, int n)
             blit(x, src, x->back, x->ovb);
     }
     x->backsrc = src;
-    overlays(x, x->back, o, n);
+    ed_ov_draw(&x->pen, x->back, o, n);
     if (x->onwin != ON_BACK || !x->back_ok) {
         x->full = 1;
     } else {
@@ -1824,6 +1711,8 @@ static void xw_present(ed_backend *b)
     all[2] = x->w;
     all[3] = x->h;
     if (x->show != ON_NONE) {
+        if (x->show != ON_WIN)
+            gl_up(x, 0);        /* X's picture, in the window under it */
         if (x->full || x->onwin != x->show)
             blit(x, x->show, x->win, all);
         else
@@ -1848,11 +1737,9 @@ static void xw_expose(ed_backend *b, int ex, int ey, int ew, int eh)
     r[2] = ex + ew > x->w ? x->w - r[0] : ex + ew - r[0];
     r[3] = ey + eh > x->h ? x->h - r[1] : ey + eh - r[1];
     blit(x, x->onwin, x->win, r);
-    if (x->glimg && (x->onwin == ON_IMAGE ||
-                     (x->onwin == ON_BACK && x->backsrc == ON_IMAGE)))
-        b->stale = 1;       /* OpenGL drew nothing where it was covered */
     if (x->onwin == ON_WIN || x->onwin == ON_MOVED)
-        b->stale = 1;       /* ... nor PHIGS nor PEX */
+        b->stale = 1;       /* OpenGL, PHIGS and PEX drew nothing where
+                               their window was covered */
 }
 
 static void xw_close(ed_backend *b)
@@ -1866,11 +1753,14 @@ static void xw_close(ed_backend *b)
         x->sw->close(x->sw);
     ed_px_close(x->px);
     ed_og_close(x->og);
+    if (x->glw != None)
+        XDestroyWindow(x->dpy, x->glw);
     ed_ph_close(x->ph);
-    if (x->font != NULL)
-        XFreeFont(x->dpy, x->font);
+    ed_ow_close(x->ow);
     XFreePixmap(x->dpy, x->dots);
-    XFreeGC(x->dpy, x->gc);
+    ed_pen_close(&x->pen);
+    if (x->pen.font != NULL)
+        XFreeFont(x->dpy, x->pen.font);
     if (x->egc != NULL)
         XFreeGC(x->dpy, x->egc);
     ed_pt_free(x->pnt);
@@ -1900,18 +1790,67 @@ const char *ed_xw_pex(ed_backend *b)
     return x->px != NULL ? ed_px_name(x->px) : NULL;
 }
 
+/* OpenGL's own window: a child of the viewport window, of its visual
+   and over all of it, under the overlays' window.  Nothing is its
+   background, so mapping it clears nothing; its Expose events are for
+   ed_xw_glwin()'s caller, the pointer's and the keys' go on to the
+   viewport window. */
+static void gl_window(xwire *x)
+{
+    XSetWindowAttributes wa;
+
+    wa.background_pixmap = None;
+    wa.border_pixel = 0;
+    wa.event_mask = ExposureMask;
+    x->glw = XCreateWindow(x->dpy, x->win, 0, 0, (unsigned int)x->w,
+                           (unsigned int)x->h, 0, CopyFromParent,
+                           InputOutput, CopyFromParent, CWBackPixmap |
+                           CWBorderPixel | CWEventMask, &wa);
+    XLowerWindow(x->dpy, x->glw);
+    /* (its first Expose event is kept: it asks for the first frame, as
+       the viewport window under it gets none) */
+    XMapWindow(x->dpy, x->glw);
+    XSync(x->dpy, False);
+    x->glup = 1;
+}
+
 int ed_xw_use_ogl(ed_backend *b, int hard, char *why, size_t n)
 {
     xwire *x = (xwire *)b;
+    int soft;
 
-    if (x->og == NULL)
-        x->og = ed_og_open(x->dpy, x->win, x->pal->visual, why, n);
-    if (x->og != NULL && hard && ed_og_soft(x->og)) {
+    if (x->og == NULL) {
+        gl_window(x);
+        x->og = ed_og_open(x->dpy, x->glw, x->pal->visual, x->pen.font,
+                           why, n);
+    }
+    soft = x->og != NULL ? ed_og_soft(x->og) : 0;
+    if (hard && soft != 0 && !(hard == 2 && soft == 2)) {
         ed_snprintf(why, n, "%s draws on the CPU", ed_og_name(x->og));
         ed_og_close(x->og);
         x->og = NULL;
     }
+    if (x->og == NULL && x->glw != None) {
+        XDestroyWindow(x->dpy, x->glw);
+        x->glw = None;
+        x->glup = 0;
+    }
     return x->og != NULL;
+}
+
+Window ed_xw_glwin(ed_backend *b)
+{
+    xwire *x = (xwire *)b;
+
+    return x->glw;
+}
+
+int ed_xw_ogl_read(ed_backend *b, int x0, int y0, int w, int h,
+                   unsigned char *rgb)
+{
+    xwire *x = (xwire *)b;
+
+    return x->og != NULL && x->glup && ed_og_read(x->og, x0, y0, w, h, rgb);
 }
 
 const char *ed_xw_ogl(ed_backend *b)
@@ -1937,12 +1876,37 @@ const char *ed_xw_phigs(ed_backend *b)
     return x->ph != NULL ? ed_ph_name(x->ph) : NULL;
 }
 
+Window ed_xw_use_ovl(ed_backend *b, const ed_ovvis *v)
+{
+    xwire *x = (xwire *)b;
+
+    if (x->ow == NULL && (x->ph != NULL || x->px != NULL || x->og != NULL))
+        x->ow = ed_ow_open(x->dpy, x->win, v, x->pen.font, x->w, x->h);
+    return ed_xw_ovl(b);
+}
+
+Window ed_xw_ovl(ed_backend *b)
+{
+    xwire *x = (xwire *)b;
+
+    return x->ow != NULL ? ed_ow_window(x->ow) : None;
+}
+
+void ed_xw_ovl_expose(ed_backend *b, int x0, int y0, int w, int h)
+{
+    xwire *x = (xwire *)b;
+
+    if (x->ow != NULL)
+        ed_ow_expose(x->ow, x0, y0, w, h);
+}
+
 ed_backend *ed_xw_create(Display *dpy, Window win, int depth,
                          ed_xpal *pal, int w, int h, const char *font)
 {
     /* a sparse dot pattern, 4 x 4: selected faces (UX_SPEC 4.1) */
     static char dots[4] = { 0x01, 0x00, 0x04, 0x00 };
     xwire *x = (xwire *)ed_calloc(1, sizeof *x);
+    XFontStruct *f = NULL;
 
     x->b.name = "xwire";
     x->b.resize = xw_resize;
@@ -1967,20 +1931,13 @@ ed_backend *ed_xw_create(Display *dpy, Window win, int depth,
     x->show = x->onwin = ON_NONE;
     x->noshm = getenv("ETCHDOWN_NOSHM") != NULL;
     x->nopart = getenv("ETCHDOWN_FULLCOPY") != NULL;
-    x->gc = XCreateGC(dpy, win, 0L, NULL);
-    /* No GraphicsExpose/NoExpose events from our own XCopyArea. */
-    XSetGraphicsExposures(dpy, x->gc, False);
-    x->dots = XCreateBitmapFromData(dpy, win, dots, 4, 4);
     if (font != NULL)
-        x->font = XLoadQueryFont(dpy, font);
-    if (x->font == NULL)
-        x->font = XLoadQueryFont(dpy, "fixed");
-    if (x->font != NULL)
-        XSetFont(dpy, x->gc, x->font->fid);
-    x->g_pix = (unsigned long)-1;
-    x->g_dash = -1;
-    x->g_width = -1;
-    set_pen(x, pal->pix[ED_COL_EDGE], ED_DASH_SOLID, 1);
+        f = XLoadQueryFont(dpy, font);
+    if (f == NULL)
+        f = XLoadQueryFont(dpy, "fixed");
+    ed_pen_open(&x->pen, dpy, win, pal->pix, f);
+    x->gc = x->pen.gc;
+    x->dots = XCreateBitmapFromData(dpy, win, dots, 4, 4);
     xw_resize(&x->b, w, h);
     return &x->b;
 }

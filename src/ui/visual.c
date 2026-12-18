@@ -158,22 +158,21 @@ const char *ed_vis_class_name(int cls)
     return "?";
 }
 
-int ed_vis_sgi(Display *dpy, int scr, Visual **vis, int *depth,
-               unsigned long *tpix)
+int ed_vis_overlay(Display *dpy, int scr, VisualID under, ed_ovvis *out)
 {
-#if defined(OC_IRIX6) && defined(ED_HAVE_OGL)
-    ed_ovl ovl[32];
+    ed_ovl ovl[MAX_OVL];
     XVisualInfo tmpl, *vi;
-    int novl, i, nv;
+    int novl, i, nv, base;
+    long layer = 0;
 
-    *vis = NULL;
-    *depth = 0;
-    *tpix = 0;
-    if (getenv("ETCHDOWN_NOSGI") != NULL)
+    memset(out, 0, sizeof *out);
+    if (getenv("ETCHDOWN_NOOVL") != NULL)
         return 0;
-    novl = ed_vis_overlays(dpy, scr, ovl, 32);
+    novl = ed_vis_overlays(dpy, scr, ovl, MAX_OVL);
+    base = ed_vis_layer(ovl, novl, under);
     for (i = 0; i < novl; i++) {
-        if (ovl[i].layer != 1 || ovl[i].ttype != 1)
+        if (ovl[i].layer <= base || ovl[i].ttype != 1 ||
+            (out->visual != NULL && ovl[i].layer > layer))
             continue;
         tmpl.visualid = (VisualID)ovl[i].id;
         tmpl.screen = scr;
@@ -182,21 +181,16 @@ int ed_vis_sgi(Display *dpy, int scr, Visual **vis, int *depth,
                             &nv);
         if (vi == NULL)
             continue;
-        if (nv > 0 && vi->depth >= 4 && vi->depth > *depth &&
-            (vi->class == PseudoColor || vi->class == GrayScale)) {
-            *vis = vi->visual;
-            *depth = vi->depth;
-            *tpix = (unsigned long)ovl[i].tvalue;
+        if (nv > 0 && vi->depth >= 4 &&
+            (vi->class == PseudoColor || vi->class == GrayScale) &&
+            (out->visual == NULL || ovl[i].layer < layer ||
+             vi->depth > out->depth)) {
+            out->visual = vi->visual;
+            out->depth = vi->depth;
+            out->tpix = (unsigned long)ovl[i].tvalue;
+            layer = ovl[i].layer;
         }
         XFree((char *)vi);
     }
-    return *vis != NULL;
-#else
-    ED_UNUSED(dpy);
-    ED_UNUSED(scr);
-    *vis = NULL;
-    *depth = 0;
-    *tpix = 0;
-    return 0;
-#endif
+    return out->visual != NULL;
 }

@@ -1,22 +1,28 @@
 /*
  * r_ogl.h - the model layer drawn by OpenGL (ARCHITECTURE 7.3).
  *
- * Hidden Line, Shaded and Monochrome on a display with GLX: OpenGL
- * draws the sky, the faces, the hatching of selected faces, the scale
- * figure and the lines, with the board's depth buffer, into the back
- * buffer of the viewport window.  end() reads the picture into
- * r_xwire.c's image of the view, where the CPU path draws its frames;
- * overlays are added as always.  Where reading back is slow (250 ms on
- * HP's VISUALIZE-FXE), end() shows the back buffer instead, and
- * r_xwire.c draws the overlays on the window.  The colors come from
- * r_soft.c, so both look the same.
+ * Hidden Line, Shaded, Monochrome and Wireframe on a display with GLX:
+ * OpenGL draws the sky, the faces, the hatching of selected faces, the
+ * scale figure and the lines, with the board's depth buffer, into the
+ * back buffer of a window, and end() shows it (the buffers swap).  The
+ * colors come from r_soft.c, so both look the same.
  *
- * The viewport needs a TrueColor visual that OpenGL draws in, with a
+ * The window is OpenGL's alone: X never draws in it.  A window that
+ * has an OpenGL context takes X's drawing badly on many boards (the
+ * two have a queue each, X may draw in planes that are not shown, and
+ * IRIS GL does not allow it at all).  So r_xwire.c gives OpenGL a
+ * child of the viewport window, over all of it, and unmaps it while
+ * the CPU's picture shows in the viewport window under it.  The
+ * overlays go into the overlay planes (overlay.h); where there are
+ * none, end() draws them with OpenGL on the frame, and a moving
+ * overlay needs the frame again.
+ *
+ * The window needs a TrueColor visual that OpenGL draws in, with a
  * back buffer and a depth buffer: ed_og_visual() finds one.  Boards
  * of 24 planes (SGI's XZ, Extreme, IMPACT) double-buffer only 12-bit
  * color (4 bits each, dithered): that is used where it is all there
- * is.  OpenGL draws nothing where another window covers the viewport,
- * so a frame drawn then is wrong there when it is uncovered: draw it
+ * is.  OpenGL draws nothing where another window covers its own, so
+ * a frame drawn then is wrong there when it is uncovered: draw it
  * again.  Built only with ED_HAVE_OGL, or with ED_HAVE_IGL for IRIS GL
  * (r_igl.c); without them every call says no.
  */
@@ -36,29 +42,19 @@ typedef struct ed_ogl ed_ogl;
    the CPU: see ed_og_soft). */
 VisualID ed_og_visual(Display *dpy, int scr, int hard);
 
-/* OpenGL for window win (of visual vis); NULL if it can't draw there,
-   and why says why. */
-ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis, char *why,
-                   size_t n);
+/* OpenGL for window win (of visual vis), which from now on is
+   OpenGL's alone; NULL if it can't draw there, and why says why.  font
+   (the caller's; NULL: none) is for the overlays' texts. */
+ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
+                   XFontStruct *font, char *why, size_t n);
 
 /* "OpenGL 1.1 (renderer)": for Help > About. */
 const char *ed_og_name(const ed_ogl *g);
 
-/* Not 0: OpenGL draws on the CPU here, no faster than r_soft.c when
-   the picture is read back.  1: all of it (Mesa's software renderers,
-   the Indy's XL8); 2: all but the spans, on the Indy's XL24, which
-   r_sgi.c takes. */
+/* Not 0: OpenGL draws on the CPU here.  1: all of it (Mesa's software
+   renderers, the Indy's XL8); 2: all but the spans, on the Indy's
+   XL24. */
 int ed_og_soft(const ed_ogl *g);
-
-/* 1: end() shows the frames in the window (the buffers swap), as
-   reading them back is slow here; 0: it reads them into an image.  It
-   changes only in end(). */
-int ed_og_shows(const ed_ogl *g);
-
-/* Show the frames from now on, as where reading back is slow (r_sgi.c:
-   the overlays are in the overlay planes), dithered on visuals of fewer
-   than 8 bits a color.  Built with ED_HAVE_OGL only. */
-void ed_og_show(ed_ogl *g);
 
 /* One frame: begin(), the sky and ground in bands of rows y0 .. y1 - 1
    (0xRRGGBB), the batches, end().  A frame that stops early (new input)
@@ -70,10 +66,14 @@ void ed_og_polys(ed_ogl *g, const ed_pbatch *pb);
 /* returns 0 when poll(arg) says new input waits */
 int  ed_og_lines(ed_ogl *g, const ed_lbatch *lb, int (*poll)(void *),
                  void *arg);
-/* the picture into img (as big as the view, the window's format); with
-   ed_og_shows(), img is NULL, and drawing on the window then draws on
-   the picture */
-void ed_og_end(ed_ogl *g, XImage *img);
+/* the overlays o[0 .. n-1] on the frame (n 0 where they have a window
+   of their own), and the frame into the window */
+void ed_og_end(ed_ogl *g, const ed_oitem *o, int n);
+
+/* The frame the window shows: w x h pixels from (x, y) of the view, the
+   top row first, as R, G, B bytes in rgb.  0: it can't (IRIS GL, where
+   boards give their planes each in its own way). */
+int ed_og_read(ed_ogl *g, int x, int y, int w, int h, unsigned char *rgb);
 
 void ed_og_close(ed_ogl *g);
 
