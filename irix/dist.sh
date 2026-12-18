@@ -1,7 +1,8 @@
 #!/bin/sh
-# irix/dist.sh - the IRIX inst package, etchdown-<version>.tardist, from
-# the etchdown built here ("make irix6dist" runs it after "make
-# irix6gl").  IRIX 6 only: strip, tag and gendist are IRIX's.
+# irix/dist.sh - the IRIX inst package,
+# etchdown-irix-6.5-<version>.tardist, from the etchdown built here
+# ("make irix6dist" runs it after "make irix6gl").  IRIX 6 only: strip,
+# tag and gendist are IRIX's.
 #
 # It installs /usr/bin/etchdown (tagged 0x45544348, "ETCH"), its
 # desktop icon (etchdown.ftr, etchdown.fti, made from etchdown.svg) and
@@ -27,5 +28,5 @@ sed "s/VERSION/$N/g" irix/etchdown.spec > $D/etchdown.spec
 sort -k 5,6 irix/etchdown.idb -o $D/etchdown.idb
 /usr/sbin/gendist -sbase $D/root -idb $D/etchdown.idb \
     -spec $D/etchdown.spec -dist $D/out
-(cd $D/out && tar cf $T/etchdown-$V.tardist *)
-echo "etchdown-$V.tardist (inst version $N)"
+(cd $D/out && tar cf $T/etchdown-irix-6.5-$V.tardist *)
+echo "etchdown-irix-6.5-$V.tardist (inst version $N)"

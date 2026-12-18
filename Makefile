@@ -24,7 +24,8 @@
 #   make irix5gl    the same, with IRIS GL faces
 #   make irix6      IRIX 6.x, MIPSpro cc
 #   make irix6gl    the same, with OpenGL faces
-#   make irix6dist  irix6gl, then its inst package, etchdown-<v>.tardist
+#   make irix6dist  irix6gl, then its inst package,
+#                   etchdown-irix-6.5-<v>.tardist
 #   make osf1       OSF/1, Digital UNIX, Tru64 (Alpha), DEC cc
 #   make sunos4     SunOS 4.1, gcc, X11R6.3 and LessTif (config/sunos4.mk)
 #   make solaris2   Solaris 7 and later (SPARC), gcc, CDE Motif
