@@ -44,7 +44,8 @@ typedef struct {
 
 static ed_app *app;
 static ed_keymap work;          /* the page's copy */
-static Widget w_list, w_find, w_action, w_note, w_preset, w_presetb[ED_KP_COUNT];
+static Widget w_list, w_find, w_action, w_note, w_preset;
+static Widget w_presetb[ED_KP_COUNT];
 static krow rows[ED_BIND_SLOTS];
 static int *order, norder;      /* actions in list order */
 static int *shown, nshown;      /* the list's lines: actions */

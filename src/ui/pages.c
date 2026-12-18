@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <Xm/Xm.h>
+#include <X11/StringDefs.h>     /* XtRString: X11R4's Xm.h has none */
 #include <Xm/Form.h>
 #include <Xm/Frame.h>
 #include <Xm/Label.h>

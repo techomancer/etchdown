@@ -129,7 +129,7 @@ void ed_keys_of_event(XKeyEvent *ke, ed_combo *c)
     c->code = 0;
     if (ks == NoSymbol || IsModifierKey(ks))
         return;
-    if (IsKeypadKey(ks) || (ks >= XK_KP_Home && ks <= XK_KP_Delete)) {
+    if (IsKeypadKey(ks)) {      /* X11R6's KP_Home ... KP_Delete too */
         ks1 = XLookupKeysym(ke, 1);
         if ((ks1 >= XK_KP_0 && ks1 <= XK_KP_9) || ks1 == XK_KP_Decimal)
             ks = ks1;

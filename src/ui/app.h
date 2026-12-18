@@ -41,8 +41,8 @@ enum { ED_SW_SOLID = ED_SI_KINDS, ED_SW_NOT, ED_SW_NOT1, ED_SW_EMPTY,
 /* the 3D mouse's notes on the status line, and Preferences' word for
    no device */
 enum { ED_NH_ROT_OFF, ED_NH_ROT_ON, ED_NH_PAN_OFF, ED_NH_PAN_ON,
-       ED_NH_DOM_ON, ED_NH_DOM_OFF, ED_NH_SPEED, ED_NH_NONE, ED_NH_FLY, ED_NH_MODEL,
-       ED_NH_COUNT };
+       ED_NH_DOM_ON, ED_NH_DOM_OFF, ED_NH_SPEED, ED_NH_NONE, ED_NH_FLY,
+       ED_NH_MODEL, ED_NH_COUNT };
 
 /* Application resources (app.c): user-visible strings and settings
    that an app-defaults file may change. */

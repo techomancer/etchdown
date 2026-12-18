@@ -10,8 +10,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <X11/Xresource.h>
 #include <Xm/Xm.h>
+#include <X11/Xresource.h>      /* after Xlib.h: X11R5's needs it */
 #include <Xm/RowColumn.h>
 #include <Xm/Label.h>
 #include <Xm/PushB.h>
@@ -124,7 +124,8 @@ static void show_found(void)
     if (app->ndof != NULL)
         ed_snprintf(buf, sizeof buf, "%s", ed_ndof_name(app->ndof));
     else
-        ed_snprintf(buf, sizeof buf, "%s", app->res.ndof_hint[ED_NH_NONE] != NULL ?
+        ed_snprintf(buf, sizeof buf, "%s",
+                    app->res.ndof_hint[ED_NH_NONE] != NULL ?
                     app->res.ndof_hint[ED_NH_NONE] : "-");
     s = XmStringCreateLocalized(buf);
     XtSetArg(args[0], XmNlabelString, s);
@@ -261,7 +262,8 @@ static Widget scale(Widget parent, const char *name, int lo, int hi)
     return w;
 }
 
-/* the pages, by widget name: their titles are resources (*prefs.<name>.title) */
+/* the pages, by widget name: their titles are resources
+   (*prefs.<name>.title) */
 enum { PG_MOUSE, PG_KEYS, PG_COUNT };
 static const char *const page_names[PG_COUNT] = { "mouse", "keys" };
 static ed_pages pg;

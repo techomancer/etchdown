@@ -42,7 +42,7 @@
 #include "ui/viewport.h"
 #include "ui/toolbar.h"
 
-#define MAXITEMS 128
+#define MAXITEMS 192
 
 typedef struct {
     Widget        w;
