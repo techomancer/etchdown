@@ -1,6 +1,8 @@
 # EtchDown
 
-A SketchUp look alike 3D modeler for Vintage Unix Workstations. With focus on 3D printing. STL support. Use your vintage CAD workstation for modern 3D modeling!
+SketchUp look alike 3D modeler for Vintage Unix Workstations. With focus on 3D printing.
+
+Use your vintage CAD workstation for modern 3D print modeling!
 
 HP-UX 9
 
@@ -33,7 +35,7 @@ For IRIX 6.5 there is an inst package, `etchdown-<version>.tardist` (`make irix6
 
 ### Is EtchDown reverse-engineered SketchUp?
 
-No. It is new code, written from scratch. It only looks and works like SketchUp.
+It's entirely new code, written from scratch. It only looks like SketchUp.
 
 ### Does the SketchUp company have a patent on this?
 
@@ -46,4 +48,9 @@ No. Import STL. Export STL, 3MF or OBJ.
 
 ### Will it run on modern operating systems?
 
-No. It is made for vintage Unix workstations.
+It's intended for vintage Unix workstations.
+
+### Whats up with the banana?
+
+. SketchUp has a figure of man for scale. EtchDown is meant for smaller scales (3D printing) so [Banana for Scale](https://en.wikipedia.org/wiki/Fiducial_marker#%22Banana_for_scale%22) was a perfect fit!
+
