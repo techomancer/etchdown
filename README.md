@@ -35,7 +35,7 @@ For IRIX 6.5 there is an inst package, `etchdown-<version>.tardist` (`make irix6
 
 ### Is EtchDown reverse-engineered SketchUp?
 
-It's entirely new code, written from scratch. It only looks like SketchUp.
+No, it's entirely new code, written from scratch. It only looks like SketchUp.
 
 ### Does the SketchUp company have a patent on this?
 
@@ -44,7 +44,7 @@ Some later SketchUp patents are still in force. EtchDown does not use what they 
 
 ### Does it open .skp files?
 
-No. Import STL. Export STL, 3MF or OBJ.
+No. Import / Export STL, 3MF or OBJ.
 
 ### Does it work with a Spaceball or SpaceMouse?
 
@@ -63,9 +63,9 @@ Only what differs from the preset is saved, as `key.<action>` lines in `~/.etchd
 
 ### Will it run on modern operating systems?
 
-It's intended for vintage Unix workstations.
+Maybe. It's intended specifically for vintage Unix workstations. Your mileage may vary.
 
 ### Whats up with the banana?
 
-. SketchUp has a figure of man for scale. EtchDown is meant for smaller scales (3D printing) so [Banana for Scale](https://en.wikipedia.org/wiki/Fiducial_marker#%22Banana_for_scale%22) was a perfect fit!
+[Banana for Scale](https://en.wikipedia.org/wiki/Fiducial_marker#%22Banana_for_scale%22).
 
