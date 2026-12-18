@@ -1,6 +1,7 @@
 /*
  * prefs.c - Edit > Preferences, a dialog in pages (pages.c): the 3D
- * mouse's settings so far, and the file they are kept in,
+ * mouse's settings, the keys and buttons (keyspage.c), and the file
+ * they are kept in,
  * $HOME/.etchdown/settings.  That file holds resource
  * lines (etchdown.ndofMode: fly), merged over the others at start, so
  * every setting there can also be given in an app-defaults file or
@@ -106,6 +107,7 @@ static void save(ed_app *a)
     ed_sb_printf(&b, "%s.ndofInvertRotate: %s\n", name, ir);
     ed_sb_printf(&b, "%s.ndofOrbitCenter: %s\n", name,
                  m->center ? "true" : "false");
+    ed_keys_save(&a->keys, &b);
     if (!ed_file_write(f, b.s, b.n, err, sizeof err))
         ed_warn("settings not saved: %s", err);
     ed_sb_free(&b);
@@ -173,6 +175,7 @@ static void fill(void)
     XmToggleButtonSetState(w_center[0], m->center, False);
     XmToggleButtonSetState(w_center[1], !m->center, False);
     show_found();
+    ed_kp_fill(app);
 }
 
 /* the widgets into the settings; the device again */
@@ -199,6 +202,7 @@ static void apply(void)
     m->center = XmToggleButtonGetState(w_center[0]) ? 1 : 0;
     ed_m3d_open(app);
     show_found();
+    ed_kp_apply(app);
     save(app);
 }
 
@@ -258,8 +262,8 @@ static Widget scale(Widget parent, const char *name, int lo, int hi)
 }
 
 /* the pages, by widget name: their titles are resources (*prefs.<name>.title) */
-enum { PG_MOUSE, PG_COUNT };
-static const char *const page_names[PG_COUNT] = { "mouse" };
+enum { PG_MOUSE, PG_KEYS, PG_COUNT };
+static const char *const page_names[PG_COUNT] = { "mouse", "keys" };
 static ed_pages pg;
 
 static void build_mouse(Widget page)
@@ -315,6 +319,7 @@ static void build(ed_app *a)
 {
     dlg = ed_pg_create(&pg, a->top, "prefs", page_names, PG_COUNT);
     build_mouse(pg.page[PG_MOUSE]);
+    ed_kp_build(a, &pg, pg.page[PG_KEYS]);
     fill();                             /* the pages sized with the values */
     ed_pg_finish(&pg, pressed, NULL);
 }

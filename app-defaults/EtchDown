@@ -12,9 +12,26 @@
 ! EtchDown*viewport.height: 700
 ! EtchDown*fontList: -adobe-helvetica-medium-r-normal--12-*-*-*-*-*-iso8859-1
 !
-! The orbit button: 2 (middle, the default) or 3 for a 2-button mouse.
-! Alt+left also orbits.
-! EtchDown.orbitButton: 3
+! Keys and buttons.  Edit > Preferences > Keys and Buttons sets these
+! and saves, in ~/.etchdown/settings, the preset and what differs from it.
+! keyPreset: etchdown (SketchUp's keys), blender or maya.
+! EtchDown.keyPreset: blender
+!
+! key.<action>: up to two combinations, comma separated, or none.  The
+! actions are the menus' resource names (open, top, zoomExtents, line,
+! ...), escape, toggleProjection, the ndof* ones, and the mouse's
+! orbitDrag, panDrag, zoomDrag, wheelZoomIn, wheelZoomOut, contextMenu.
+! A combination is at most two of Ctrl, Alt, Shift, Super, then a keysym
+! (s, F5, KP_7, Prior), ButtonN (1 left, 2 middle, 3 right, 4 and 5 the
+! wheel), or Ndof:<button> (menu fit top left right front bottom back
+! rollcw rollccw iso1 iso2 1..12 esc alt shift ctrl rotate panzoom
+! dominant plus minus).
+! EtchDown.key.orbitDrag: Button3, Alt+Button1
+! EtchDown.key.saveAs: Ctrl+Shift+s, F12
+! EtchDown.key.dump: none
+!
+! The page's list needs a fixed-width font (fixed; Courier on IRIX):
+! EtchDown.keyListFont: -*-courier-medium-r-normal--12-*-*-*-m-*-iso8859-1
 !
 ! Status bar texts:
 ! EtchDown.hintIdle: Drag: orbit.  Shift+drag: pan.  Ctrl+drag: zoom.
@@ -50,15 +67,12 @@
 ! or about the view's center as the Orbit tool does (false).
 ! EtchDown.ndofOrbitCenter: true
 !
-! Buttons with names do what Blender has them do: Menu opens Edit >
-! Preferences, Fit is Zoom Extents, Top, Front, Right, Back, Left,
-! Bottom and ISO are those views, Esc is Esc, + and - change the speed,
-! Rotate, Pan/Zoom and Dom turn rotation, pan and zoom, or all but the
-! strongest axis, off and on.  Shift and Ctrl held: pan and zoom only,
-! orbit only.  Numbered buttons (all of a Spaceball's or Magellan's) do
-! nothing until named here: button:command, commands as in the menus'
-! resource names.  Named buttons can be given another command the same
-! way, by Blender's names: menu fit top left right front bottom back
-! rollcw rollccw iso1 iso2 esc alt shift ctrl rotate panzoom dominant
-! plus minus.
-! EtchDown.ndofButtons: 1:ndofFly 2:zoomExtents 3:top 4:front 5:right 6:previous
+! The device's buttons are keys like any other (Ndof:fit, Ndof:1, see
+! key.<action> above).  As in Blender: Menu opens Edit > Preferences,
+! Fit is Zoom Extents, Top, Front, Right, Back, Left, Bottom and ISO
+! are those views, Esc is Esc, + and - change the speed, Rotate,
+! Pan/Zoom and Dom turn rotation, pan and zoom, or all but the
+! strongest axis, off and on.  Shift and Ctrl, unless bound, held: pan
+! and zoom only, orbit only.  Numbered buttons (all of a Spaceball's or
+! Magellan's) do nothing until bound.
+! EtchDown.key.ndofFly: Ndof:1

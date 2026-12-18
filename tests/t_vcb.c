@@ -102,17 +102,16 @@ static int never(void *ctx, int arg)
 static void t_cmd(void)
 {
     static const ed_cmd tab[] = {
-        { "line", ED_CMD_RADIO, 'l', 1, run, NULL, NULL },
-        { "eraser", ED_CMD_RADIO, 'e', 2, run, NULL, NULL },
-        { "redo", ED_CMD_PUSH, 0, 3, run, never, NULL }
+        { "line", ED_CMD_RADIO, 1, run, NULL, NULL },
+        { "eraser", ED_CMD_RADIO, 2, run, NULL, NULL },
+        { "redo", ED_CMD_PUSH, 3, run, never, NULL }
     };
 
     ed_cmd_register(tab, 3, NULL);
     ED_CHECK(ed_cmd_count() == 3);
     ED_CHECK(ed_cmd_find("eraser") == &tab[1]);
     ED_CHECK(ed_cmd_find("nope") == NULL);
-    ED_CHECK(ed_cmd_key('L') == &tab[0] && ed_cmd_key('q') == NULL);
-    ED_CHECK(ed_cmd_run(ed_cmd_key('e')) && ran == 1 && lastarg == 2);
+    ED_CHECK(ed_cmd_run(ed_cmd_find("eraser")) && ran == 1 && lastarg == 2);
     ED_CHECK(!ed_cmd_run(ed_cmd_find("redo")) && ran == 1);
     ed_cmd_register(NULL, 0, NULL);
 }

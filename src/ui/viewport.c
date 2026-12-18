@@ -118,7 +118,8 @@ struct ed_viewport {
     int           lcx, lcy, clicks;
     Cursor        cur[NCUR];
     XtIntervalId  rest;         /* the pointer rests: inference memory */
-    int           ctx_down;     /* right button down: the menu on release */
+    int           ctx_down;     /* the context menu's button, down: the
+                                   menu comes on its release */
     ed_h          hface;        /* the tool's face highlight drawn */
 
     int           lod_on;
@@ -1725,53 +1726,69 @@ static void context(ed_viewport *vp, XButtonEvent *be)
             ed_md_sel_set(m, k, h.h, ED_SEL_SET);
     }
     sync(vp);
-    vp->ctx_down = 1;
+    vp->ctx_down = (int)be->button;
+}
+
+/* the same buttons with Shift added (or taken away) do mode: then Shift
+   switches between orbit and pan mid-drag, as in SketchUp */
+static int shift_twin(ed_viewport *vp, XButtonEvent *be, int mode)
+{
+    int act = ed_keys_button(vp->app, be->button, be->state ^ ShiftMask);
+
+    return act >= 0 && ed_bind_mouse_action(act) == mode;
 }
 
 static void press(ed_viewport *vp, XButtonEvent *be)
 {
     unsigned int b = be->button, st = be->state;
-    int orbit_btn, dbl, tn;
+    int act, ma, dbl, tn;
     Time multi = (Time)XtGetMultiClickTime(vp->app->dpy);
     ed_camera c;
 
-    if (b == Button4 || b == Button5) {         /* wheel, where present */
-        zoom_step(vp, be->x, be->y, b == Button4 ? WHEEL_STEP
-                                                 : 1.0 / WHEEL_STEP);
+    /* what the key map has the button do (keys.c); the left button
+       alone, or with Shift or Ctrl, is the tool's */
+    act = ed_keys_button(vp->app, b, st);
+    ma = act >= 0 ? ed_bind_mouse_action(act) : -1;
+    if (ma == ED_MA_WHEEL_IN || ma == ED_MA_WHEEL_OUT) {
+        zoom_step(vp, be->x, be->y, ma == ED_MA_WHEEL_IN ? WHEEL_STEP
+                                                         : 1.0 / WHEEL_STEP);
         return;
     }
     if (vp->nav != NAV_NONE || vp->tool_down)
         return;                                 /* one drag at a time */
-
-    /* The orbit button (middle, or EtchDown*orbitButton), or Alt+left for
-       two-button mice and X terminals (UX_SPEC 3.1). */
-    orbit_btn = (int)b == vp->app->res.orbit_button ||
-                (b == Button1 && (st & Mod1Mask));
-    if (b == Button3 && !orbit_btn) {
+    if (ma == ED_MA_CONTEXT) {
         context(vp, be);
         return;
     }
-    if (b != Button1 && !orbit_btn)
+    if (act >= 0 && ma < 0) {
+        ed_keys_run(vp->app, act);
         return;
-
-    if (orbit_btn) {
+    }
+    if (ma == ED_MA_ORBIT) {
+        /* a double click re-centers on the point */
         dbl = be->time - vp->ob_time < multi &&
               abs(be->x - vp->ob_x) <= 4 && abs(be->y - vp->ob_y) <= 4;
         vp->ob_time = be->time;
         vp->ob_x = be->x;
         vp->ob_y = be->y;
-        if (dbl) {                      /* re-center on the point */
+        if (dbl) {
             vp->ob_time = 0;
             c = vp->cam;
             ed_nav_recenter(&c, pick(vp, be->x, be->y));
             go_to(vp, &c, 1);
             return;
         }
-        start_nav(vp, be, (st & ShiftMask) ? NAV_PAN :
-                          (st & ControlMask) ? NAV_ZOOM : NAV_ORBIT);
-        vp->nav_shift = vp->nav != NAV_ZOOM;
+    }
+    if (ma == ED_MA_ORBIT || ma == ED_MA_PAN || ma == ED_MA_ZOOM) {
+        start_nav(vp, be, ma == ED_MA_PAN ? NAV_PAN :
+                          ma == ED_MA_ZOOM ? NAV_ZOOM : NAV_ORBIT);
+        vp->nav_shift =
+            (ma == ED_MA_ORBIT && shift_twin(vp, be, ED_MA_PAN)) ||
+            (ma == ED_MA_PAN && shift_twin(vp, be, ED_MA_ORBIT));
         return;
     }
+    if (b != Button1)
+        return;
 
     /* the left button */
     if (vp->zwin) {
@@ -1875,7 +1892,7 @@ static void release(ed_viewport *vp, XButtonEvent *be)
 {
     ed_camera c;
 
-    if (be->button == Button3 && vp->ctx_down) {
+    if ((int)be->button == vp->ctx_down) {
         vp->ctx_down = 0;
         ed_ctx_menu(vp->app, (XEvent *)be);
         return;
