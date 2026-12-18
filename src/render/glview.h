@@ -30,6 +30,14 @@ void ed_gv_split(const ed_camera *c, double nz, double fz, double p[16],
 int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
                 double *fz);
 
+/* A far end for the depths of a perspective frame whose near plane is
+   nz, for the libraries that need one.  HP's PEX and PHIGS draw nothing
+   at all in some views (a level eye lower than the model, an eye that
+   looks up) when the depth has no far end; nor with one farther than
+   10^10 nz.  Farther than all that is drawn, but for a near plane a
+   hair from the eye. */
+double ed_gv_far(double nz);
+
 /* Polygon p (its first loop k0, its first index off0): its plane in the
    world (wp: the unit normal, then d) and in view space (pl, as r_soft.c
    has it).  0: no area. */

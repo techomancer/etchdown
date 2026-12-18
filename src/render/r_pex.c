@@ -361,12 +361,12 @@ static void set_size(ed_pex *p, int w, int h)
 }
 
 /* views 1 (faces) and 1 + ed_gv_level() (lines, nearer and nearer), for
-   depths nz .. fz (perspective: nz .. infinity) */
+   depths nz .. fz (perspective: nz .. ed_gv_far()) */
 static void set_views(ed_pex *p, double nz, double fz)
 {
     const ed_camera *c = p->cam;
     PEXViewEntry ve[1 + ED_GV_LEVELS];
-    double s, k, a = (double)c->h / c->w, bias;
+    double s, k, n, a = (double)c->h / c->w, bias;
     int i, j, v;
 
     for (v = 0; v <= ED_GV_LEVELS; v++) {
@@ -380,13 +380,17 @@ static void set_views(ed_pex *p, double nz, double fz)
             for (j = 0; j < 4; j++)
                 ve[v].orientation[i][j] = (float)c->view.m[i][j];
         if (!c->ortho) {
-            /* x, y as camera.c; depth nz / z: 1 at nz, toward 0 far */
+            /* x, y as camera.c; depth 1 at n, 0 at fz, as n / z between
+               them */
             s = c->focal / c->w;
+            n = nz * (1.0 + bias);
+            fz = ed_gv_far(nz);
             ve[v].mapping[0][0] = (float)s;
             ve[v].mapping[0][2] = 0.5f;
             ve[v].mapping[1][1] = (float)s;
             ve[v].mapping[1][2] = (float)(0.5 * a);
-            ve[v].mapping[2][3] = (float)(nz * (1.0 + bias));
+            ve[v].mapping[2][2] = (float)(-n / (fz - n));
+            ve[v].mapping[2][3] = (float)(n * fz / (fz - n));
             ve[v].mapping[3][2] = 1.0f;
         } else {
             s = c->scale / c->w;

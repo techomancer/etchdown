@@ -359,12 +359,12 @@ static int set_size(ed_phigs *p, int w, int h)
 }
 
 /* views V_FACES to V_LINES, for depths nz .. fz (perspective:
-   nz .. infinity) */
+   nz .. ed_gv_far()) */
 static void set_views(ed_phigs *p, double nz, double fz)
 {
     const ed_camera *c = p->cam;
     Pview_rep3 vr;
-    double s, k, a = (double)c->h / c->w, bias;
+    double s, k, n, a = (double)c->h / c->w, bias;
     int i, j, v;
 
     for (v = 0; v <= ED_GV_LEVELS; v++) {
@@ -378,13 +378,17 @@ static void set_views(ed_phigs *p, double nz, double fz)
             for (j = 0; j < 4; j++)
                 vr.ori_matrix[i][j] = (Pfloat)c->view.m[i][j];
         if (!c->ortho) {
-            /* x, y as camera.c; depth nz / z: 1 at nz, toward 0 far */
+            /* x, y as camera.c; depth 1 at n, 0 at fz, as n / z between
+               them */
             s = c->focal / c->w;
+            n = nz * (1.0 + bias);
+            fz = ed_gv_far(nz);
             vr.map_matrix[0][0] = (Pfloat)s;
             vr.map_matrix[0][2] = 0.5f;
             vr.map_matrix[1][1] = (Pfloat)s;
             vr.map_matrix[1][2] = (Pfloat)(0.5 * a);
-            vr.map_matrix[2][3] = (Pfloat)(nz * (1.0 + bias));
+            vr.map_matrix[2][2] = (Pfloat)(-n / (fz - n));
+            vr.map_matrix[2][3] = (Pfloat)(n * fz / (fz - n));
             vr.map_matrix[3][2] = 1.0f;
         } else {
             s = c->scale / c->w;

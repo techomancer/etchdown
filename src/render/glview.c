@@ -147,6 +147,13 @@ int ed_gv_range(const ed_camera *c, const ed_pbatch *pb, double *nz,
     return among;
 }
 
+double ed_gv_far(double nz)
+{
+    double fz = 1.0e6 * nz;
+
+    return fz < 1.0e9 ? fz : 1.0e9;
+}
+
 int ed_gv_plane(const ed_camera *c, const ed_pbatch *pb, int p, int k0,
                 int off0, double wp[4], double pl[4])
 {

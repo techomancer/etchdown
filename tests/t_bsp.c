@@ -315,6 +315,9 @@ static void views(const char *name, int n)
         for (i = 0, r = 0; i < pb.nv && !c.ortho; i++)
             r |= ed_v3_dot(ed_v3_sub(pb.v[i], c.eye), c.fwd) < c.near_d;
         ED_CHECK(w.among == r);
+        /* a far end, not too far for HP's PEX and PHIGS */
+        if (!c.ortho)
+            ED_CHECK(ed_gv_far(nz) > nz && ed_gv_far(nz) <= 1.0e9);
         w.tol = c.ortho ? 0.02 / c.scale : -0.02 / c.focal;
         /* lines through the model */
         for (j = 0; j < 3; j++) {
