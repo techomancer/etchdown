@@ -50,7 +50,7 @@ No. Import STL. Export STL, 3MF or OBJ.
 
 Yes. A 6DOF device moves the view as it does in Blender: the cap moves the model, buttons go to Fit, Top, Front and the other views.
 Camera > 3D Mouse Flies the Camera switches to flying the camera instead; any device button can be bound to it in Edit > Preferences > Keys and Buttons.
-It is read through spacenavd, the Magellan X protocol, the X Input device on IRIX, or `/dev/input` on Linux.
+It is read through spacenavd, the Magellan X protocol, or the X Input device on IRIX.
 Settings are in Edit > Preferences and are saved in `~/.etchdown/settings`; the resources are listed in `app-defaults/EtchDown`.
 
 ### Can I change the keys and mouse buttons?
