@@ -25,7 +25,6 @@ IRIX 5.3
 | OSF/1 3.2, Digital UNIX 4.0, Tru64 5.1 | Alpha | none |
 | SunOS 4.1 | SPARC | none |
 | Solaris 7 to 10 | SPARC | OpenGL |
-| Linux | any | none |
 
 Binaries are on the [Releases](https://github.com/tenox7/etchdown/releases) page.
 For IRIX 6.5 there is an inst package, `etchdown-<version>.tardist` (`make irix6dist`): it installs `/usr/bin/etchdown` with its desktop icon, on the Icon Catalog's Applications page.
@@ -47,4 +46,4 @@ No. Import STL. Export STL, 3MF or OBJ.
 
 ### Will it run on modern operating systems?
 
-No. It is made for vintage Unix workstations. On Linux with X11 and Motif, you can build it yourself: `make linux`.
+No. It is made for vintage Unix workstations.
