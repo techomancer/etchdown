@@ -76,3 +76,38 @@ void ed_sb_mem(ed_sbuf *b, const void *p, size_t n)
     b->n += n;
     b->s[b->n] = '\0';
 }
+
+void ed_sb_words(ed_sbuf *b, const char *s, const char *indent, int width)
+{
+    size_t in = strlen(indent), col = 0, k;
+    int any = 0;
+
+    while (s != NULL && *s != '\0') {
+        while (*s == ' ')
+            s++;
+        for (k = 0; s[k] != '\0' && s[k] != ' '; k++)
+            ;
+        if (k == 0)
+            break;
+        if (col > 0 && col + 1 + k > (size_t)width) {
+            ed_sb_add(b, "\n");
+            col = 0;
+        }
+        if (col == 0) {
+            ed_sb_add(b, indent);
+            col = in;
+        } else {
+            ed_sb_add(b, " ");
+            col++;
+        }
+        ed_sb_mem(b, s, k);
+        col += k;
+        s += k;
+        any = 1;
+    }
+    if (!any) {
+        ed_sb_add(b, indent);
+        ed_sb_add(b, "(none)");
+    }
+    ed_sb_add(b, "\n");
+}

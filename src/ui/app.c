@@ -370,6 +370,12 @@ static String fallback[] = {
     "*debugMenu.validate.mnemonic: V",
     "*debugMenu.dump.labelString: Dump Model to Standard Output",
     "*debugMenu.dump.mnemonic: D",
+    "*debugMenu.graphicsInfo.labelString: Graphics Info...",
+    "*debugMenu.graphicsInfo.mnemonic: G",
+    "*gfxInfo.dialogTitle: Graphics Info",
+    "*gfxInfo*text.rows: 30",
+    "*gfxInfo*text.columns: 80",
+    "*gfxInfo*close.labelString: Close",
 
     "*menuBar.help.labelString: Help",
     "*menuBar.help.mnemonic: H",
@@ -777,24 +783,13 @@ static XtResource resources[] = {
        "Olive 808040, Lime 8CC83C, Green 3C9650, Teal 2E9C9C, "
        "Cyan 50C8E6, Sky 78B4E6, Blue 3C64C8, Navy 283C78, "
        "Purple 7848A8, Magenta C850A0, Pink E890B8, Brown 8C5A32"),
-    /* version, build date, compiler, build target, system, display,
-       rendering */
+    /* version, build date, compiler, build target, system */
     ED_RS("aboutText", about_text,
        "EtchDown %s\n\n"
        "Built %s with %s for %s.\n"
-       "System: %s.\n"
-       "Display: %s.\n"
-       "Rendering: %s."),
-    /* X server vendor, release, depth, visual class, own or shared */
-    ED_RS("aboutDisplay", about_disp, "%s %d, %d-bit %s, %s colormap"),
-    ED_RS("aboutCmapOwn", about_cmap[0], "own"),
-    ED_RS("aboutCmapShared", about_cmap[1], "shared"),
-    /* MIT-SHM or XPutImage: how shaded images go to the server */
-    ED_RS("aboutSoft", about_soft, "software: X lines, CPU shading, %s"),
-    /* when OpenGL or PEX draws faces: "PEX 5.1 (vendor)" */
-    ED_RS("aboutHw", about_hw, "%s: faces and lines"),
-    /* what draws, where the overlays are in the overlay planes */
-    ED_RS("aboutOverlay", about_ovl, "%s, overlay planes"),
+       "System: %s."),
+    /* Debug > Graphics Info: its text needs a fixed-width font */
+    ED_RS("infoFont", info_font, "fixed"),
     { "showBed", "ShowBed", XtRBoolean, sizeof(Boolean),
       XtOffsetOf(ed_res, show_bed), XtRImmediate, (XtPointer)True },
     { "showScaleFigure", "ShowScaleFigure", XtRBoolean, sizeof(Boolean),

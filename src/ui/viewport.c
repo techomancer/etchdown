@@ -153,6 +153,8 @@ struct ed_viewport {
     XtWorkProcId  twork;        /* ... or at once: frames are slow */
     XtIntervalId  settle;       /* a new size, acted on once it holds */
 
+    char          hw_why[3][96];    /* why OpenGL, PHIGS, PEX do not
+                                       draw here; "": it does */
     double        nt[3], nr[3]; /* the 3D mouse (ed_vp_ndof) */
     int           ndof_live;    /* the view moves by it */
     int           ndof_piv;     /* ... about piv, not the target */
@@ -1438,6 +1440,29 @@ static int vp_ask(ed_tctx *c, int what)
 
 /* ---- life cycle ---------------------------------------------------- */
 
+/* why a 3D library does not draw here (k: 0 OpenGL, 1 PHIGS, 2 PEX) */
+static void hw_note(ed_viewport *vp, int k, const char *why)
+{
+    ed_strlcpy(vp->hw_why[k], why, sizeof vp->hw_why[k]);
+}
+
+/* ... when it is not even tried: mode is its ED_HW_*, depth the
+   visual's (PHIGS and PEX; 99 for OpenGL), other what draws already */
+static const char *hw_untried(ed_viewport *vp, int mode, int depth,
+                              const char *other)
+{
+    if (vp->pal.mono)
+        return "a monochrome display";
+    if (mode == ED_HW_OFF)
+        return "off (an option, or slower in the speed test)";
+    if (other != NULL)
+        return strcmp(other, "PHIGS") == 0 ? "PHIGS draws"
+                                           : "OpenGL draws";
+    if (mode == ED_HW_AUTO && depth < ED_PEX_AUTO_DEPTH)
+        return "not tried with fewer than 12 planes (an option tries)";
+    return "not tried";
+}
+
 ed_viewport *ed_vp_create(ed_app *a)
 {
     static const unsigned int shapes[NCUR] = {
@@ -1494,30 +1519,42 @@ ed_viewport *ed_vp_create(ed_app *a)
                           vp->h, a->res.tip_font);
     vp->be->poll = poll_input;
     vp->be->poll_arg = (XtPointer)vp;
+    /* (the notes are for Debug > Graphics Info) */
+    hw_note(vp, 0, hw_untried(vp, a->ogl, 99, NULL));
     if (!vp->pal.mono && a->ogl != ED_HW_OFF) {
         why[0] = '\0';
         i = ed_xw_use_ogl(vp->be, a->ogl != ED_HW_AUTO ? 0 :
                           ed_vis_overlay(a->dpy, a->scr, a->vis.id, &ov)
                           ? 2 : 1, why, sizeof why);
+        hw_note(vp, 0, i ? "" : why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
                     i ? ed_xw_ogl(vp->be) : why);
     }
+    hw_note(vp, 1, hw_untried(vp, a->phigs, a->vis.depth,
+                              ed_xw_ogl(vp->be) != NULL ? "OpenGL"
+                                                        : NULL));
     if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
         (a->phigs == ED_HW_ON || (a->phigs == ED_HW_AUTO &&
                                   a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
         i = ed_xw_use_phigs(vp->be, why, sizeof why);
+        hw_note(vp, 1, i ? "" : why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
                     i ? ed_xw_phigs(vp->be) : why);
     }
+    hw_note(vp, 2, hw_untried(vp, a->pex, a->vis.depth,
+                              ed_xw_ogl(vp->be) != NULL ? "OpenGL" :
+                              ed_xw_phigs(vp->be) != NULL ? "PHIGS"
+                                                          : NULL));
     if (!vp->pal.mono && ed_xw_ogl(vp->be) == NULL &&
         ed_xw_phigs(vp->be) == NULL &&
         (a->pex == ED_HW_ON || (a->pex == ED_HW_AUTO &&
                                 a->vis.depth >= ED_PEX_AUTO_DEPTH))) {
         why[0] = '\0';
         i = ed_xw_use_pex(vp->be, why, sizeof why);
+        hw_note(vp, 2, i ? "" : why);
         if (a->verbose)
             fprintf(stderr, "etchdown: faces: %s\n",
                     i ? ed_xw_pex(vp->be) : why);
@@ -2156,24 +2193,30 @@ static void ndof_stop(ed_viewport *vp)
     request_full(vp);
 }
 
-/* How the viewport draws, for Help > About. */
-void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n)
+/* The viewport and how it is drawn, in lines, for Debug > Graphics
+   Info. */
+void ed_vp_gfx_info(ed_viewport *vp, ed_sbuf *sb)
 {
-    const char *hw = ed_xw_ogl(vp->be);
-    char two[200];
+    static const char *const lib[3] = {
+        "OpenGL or IRIS GL", "PHIGS", "PEX"
+    };
+    static const char row[] = "  %-24s ";
+    int i;
 
-    if (hw == NULL)
-        hw = ed_xw_phigs(vp->be);
-    if (hw == NULL)
-        hw = ed_xw_pex(vp->be);
-    if (hw != NULL) {
-        if (ed_xw_ovl(vp->be) != None) {
-            ed_snprintf(two, sizeof two, vp->app->res.about_ovl, hw);
-            hw = two;
-        }
-        ed_snprintf(buf, n, vp->app->res.about_hw, hw);
-        return;
+    ed_sb_add(sb, "Viewport\n");
+    ed_sb_printf(sb, row, "Size");
+    ed_sb_printf(sb, "%d x %d\n", vp->w, vp->h);
+    ed_sb_printf(sb, row, "Colors");
+    ed_sb_printf(sb, "%s, %d cells, %d nearest, sky %s\n",
+                 vp->pal.mono ? "mono" : "color", vp->pal.ncells,
+                 vp->pal.nearest, vp->pal.nsky ? "gradient" : "flat");
+    for (i = 0; i < 3; i++) {
+        ed_sb_printf(sb, row, lib[i]);
+        if (vp->hw_why[i][0] == '\0')
+            ed_sb_add(sb, "in use\n");
+        else
+            ed_sb_printf(sb, "not in use: %s\n", vp->hw_why[i]);
     }
-    ed_snprintf(buf, n, vp->app->res.about_soft,
-                ed_xw_shm(vp->be) ? "MIT-SHM" : "XPutImage");
+    ed_sb_add(sb, "\n");
+    ed_xw_info(vp->be, sb);
 }

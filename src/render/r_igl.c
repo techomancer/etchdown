@@ -408,6 +408,222 @@ const char *ed_og_name(const ed_ogl *g)
     return g->name;
 }
 
+/* ---- Debug > Graphics Info ------------------------------------------ */
+
+#define ROW "  %-24s "
+
+/* What getgdesc() knows; each GL (SGI's by release, IBM's) names some
+   of them.  -1: this one has no answer. */
+void ed_og_info(ed_ogl *g, ed_sbuf *b)
+{
+    static const struct {
+        long        what;
+        const char *name;
+    } d[] = {
+#ifdef GD_XPMAX
+        { GD_XPMAX, "Screen Width, Pixels" },
+#endif
+#ifdef GD_YPMAX
+        { GD_YPMAX, "Screen Height, Pixels" },
+#endif
+#ifdef GD_XMMAX
+        { GD_XMMAX, "Screen Width, mm" },
+#endif
+#ifdef GD_YMMAX
+        { GD_YMMAX, "Screen Height, mm" },
+#endif
+#ifdef GD_NSCRNS
+        { GD_NSCRNS, "Screens" },
+#endif
+#ifdef GD_BITS_NORM_SNG_RED
+        { GD_BITS_NORM_SNG_RED, "Red Bits, One Buffer" },
+#endif
+#ifdef GD_BITS_NORM_SNG_GREEN
+        { GD_BITS_NORM_SNG_GREEN, "Green Bits, One Buffer" },
+#endif
+#ifdef GD_BITS_NORM_SNG_BLUE
+        { GD_BITS_NORM_SNG_BLUE, "Blue Bits, One Buffer" },
+#endif
+#ifdef GD_BITS_NORM_SNG_ALPHA
+        { GD_BITS_NORM_SNG_ALPHA, "Alpha Bits, One Buffer" },
+#endif
+#ifdef GD_BITS_NORM_DBL_RED
+        { GD_BITS_NORM_DBL_RED, "Red Bits, Two Buffers" },
+#endif
+#ifdef GD_BITS_NORM_DBL_GREEN
+        { GD_BITS_NORM_DBL_GREEN, "Green Bits, Two Buffers" },
+#endif
+#ifdef GD_BITS_NORM_DBL_BLUE
+        { GD_BITS_NORM_DBL_BLUE, "Blue Bits, Two Buffers" },
+#endif
+#ifdef GD_BITS_NORM_DBL_ALPHA
+        { GD_BITS_NORM_DBL_ALPHA, "Alpha Bits, Two Buffers" },
+#endif
+#ifdef GD_BITS_NORM_DBL_RGB
+        { GD_BITS_NORM_DBL_RGB, "RGB Bits, Two Buffers" },
+#endif
+#ifdef GD_BITS_NORM_SNG_CMODE
+        { GD_BITS_NORM_SNG_CMODE, "Color Map Bits, One" },
+#endif
+#ifdef GD_BITS_NORM_DBL_CMODE
+        { GD_BITS_NORM_DBL_CMODE, "Color Map Bits, Two" },
+#endif
+#ifdef GD_BITS_NORM_ZBUFFER
+        { GD_BITS_NORM_ZBUFFER, "Depth Bits" },
+#endif
+#ifdef GD_BITS_ZBUFFER
+        { GD_BITS_ZBUFFER, "Depth Bits" },
+#endif
+#ifdef GD_BITS_STENCIL
+        { GD_BITS_STENCIL, "Stencil Bits" },
+#endif
+#ifdef GD_BITS_ACBUF
+        { GD_BITS_ACBUF, "Accum Bits" },
+#endif
+#ifdef GD_BITS_ACBUF_HW
+        { GD_BITS_ACBUF_HW, "Accum Bits, the Board's" },
+#endif
+#ifdef GD_BITS_OVER_SNG_CMODE
+        { GD_BITS_OVER_SNG_CMODE, "Overlay Bits" },
+#endif
+#ifdef GD_BITS_UNDR_SNG_CMODE
+        { GD_BITS_UNDR_SNG_CMODE, "Underlay Bits" },
+#endif
+#ifdef GD_BITS_PUP_SNG_CMODE
+        { GD_BITS_PUP_SNG_CMODE, "Pop-up Bits" },
+#endif
+#ifdef GD_BITS_CURSOR
+        { GD_BITS_CURSOR, "Cursor Bits" },
+#endif
+#ifdef GD_OVERUNDER_SHARED
+        { GD_OVERUNDER_SHARED, "Overlay, Underlay Shared" },
+#endif
+#ifdef GD_STEREO
+        { GD_STEREO, "Stereo" },
+#endif
+#ifdef GD_MULTISAMPLE
+        { GD_MULTISAMPLE, "Multisample" },
+#endif
+#ifdef GD_DITHER
+        { GD_DITHER, "Dither" },
+#endif
+#ifdef GD_BLEND
+        { GD_BLEND, "Blending" },
+#endif
+#ifdef GD_AFUNCTION
+        { GD_AFUNCTION, "Alpha Function" },
+#endif
+#ifdef GD_LOGICOP
+        { GD_LOGICOP, "Logic Operations" },
+#endif
+#ifdef GD_TEXTURE
+        { GD_TEXTURE, "Textures" },
+#endif
+#ifdef GD_TEXTURE_PERSP
+        { GD_TEXTURE_PERSP, "Textures in Perspective" },
+#endif
+#ifdef GD_FOGVERTEX
+        { GD_FOGVERTEX, "Fog by Vertex" },
+#endif
+#ifdef GD_FOGPIXEL
+        { GD_FOGPIXEL, "Fog by Pixel" },
+#endif
+#ifdef GD_LIGHTING_TWOSIDE
+        { GD_LIGHTING_TWOSIDE, "Two-sided Lighting" },
+#endif
+#ifdef GD_POLYMODE
+        { GD_POLYMODE, "Polygon Modes" },
+#endif
+#ifdef GD_POLYSMOOTH
+        { GD_POLYSMOOTH, "Smooth Polygons" },
+#endif
+#ifdef GD_LINESMOOTH_RGB
+        { GD_LINESMOOTH_RGB, "Smooth Lines" },
+#endif
+#ifdef GD_PNTSMOOTH_RGB
+        { GD_PNTSMOOTH_RGB, "Smooth Points" },
+#endif
+#ifdef GD_SUBPIXEL_POLY
+        { GD_SUBPIXEL_POLY, "Subpixel Polygons" },
+#endif
+#ifdef GD_SUBPIXEL_LINE
+        { GD_SUBPIXEL_LINE, "Subpixel Lines" },
+#endif
+#ifdef GD_SUBPIXEL_PNT
+        { GD_SUBPIXEL_PNT, "Subpixel Points" },
+#endif
+#ifdef GD_CLIPPLANES
+        { GD_CLIPPLANES, "Clip Planes" },
+#endif
+#ifdef GD_NVERTEX_POLY
+        { GD_NVERTEX_POLY, "Max Polygon Corners" },
+#endif
+#ifdef GD_PATSIZE_64
+        { GD_PATSIZE_64, "64 x 64 Patterns" },
+#endif
+#ifdef GD_ZDRAW_GEOM
+        { GD_ZDRAW_GEOM, "Draws into Depth Buffer" },
+#endif
+#ifdef GD_ZDRAW_PIXELS
+        { GD_ZDRAW_PIXELS, "Pixels into Depth Buffer" },
+#endif
+#ifdef GD_READSOURCE_ZBUFFER
+        { GD_READSOURCE_ZBUFFER, "Reads the Depth Buffer" },
+#endif
+#ifdef GD_NMMAPS
+        { GD_NMMAPS, "Color Maps" },
+#endif
+#ifdef GD_MUXPIPES
+        { GD_MUXPIPES, "Pipes" },
+#endif
+#ifdef GD_TIMERHZ
+        { GD_TIMERHZ, "Timer, Hz" },
+#endif
+#ifdef GD_WSYS
+        { GD_WSYS, "Window System" },
+#endif
+#ifdef GD_SCRNTYPE
+        { GD_SCRNTYPE, "Screen Type" },
+#endif
+#ifdef GD_DBBOX
+        { GD_DBBOX, "Dial and Button Box" },
+#endif
+#ifdef GD_FRAMEGRABBER
+        { GD_FRAMEGRABBER, "Frame Grabber" },
+#endif
+        { GD_ZMIN, "Depth, Nearest" },
+        { GD_ZMAX, "Depth, Farthest" }
+    };
+    char ver[64];
+    long v;
+    int i;
+
+    memset(ver, 0, sizeof ver);
+    gversion(ver);
+#ifdef IBM_GL
+    ed_sb_add(b, "IBM GL\n");
+#else
+    ed_sb_add(b, "IRIS GL\n");
+#endif
+    ed_sb_printf(b, ROW "%.60s\n", "GL Version", ver);
+    ed_sb_printf(b, ROW "0x%lx, %d x %d\n", "Window",
+                 (unsigned long)g->win, g->w, g->h);
+    for (i = 0; i < (int)(sizeof d / sizeof d[0]); i++) {
+        v = getgdesc(d[i].what);
+        if (v == -1)
+            ed_sb_printf(b, ROW "-\n", d[i].name);
+        else
+            ed_sb_printf(b, ROW "%ld\n", d[i].name, v);
+    }
+    ed_sb_add(b, "  EtchDown's use of it\n");
+    ed_sb_printf(b, ROW "%s\n", "Drawn by",
+                 g->soft ? "the CPU (no 3D on this board)" : "the board");
+    ed_sb_printf(b, ROW "%s\n", "Objects (Display Lists)",
+                 g->uselist > 0 && g->obj[0] != 0 ? "Yes" : "No");
+    ed_sb_printf(b, ROW "%s\n", "Lines over Faces",
+                 "two depth ranges");
+}
+
 int ed_og_soft(const ed_ogl *g)
 {
     return g->soft;

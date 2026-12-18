@@ -67,4 +67,8 @@ Window ed_xw_use_ovl(ed_backend *b, const ed_ovvis *v);
 Window ed_xw_ovl(ed_backend *b);
 void ed_xw_ovl_expose(ed_backend *b, int x0, int y0, int w, int h);
 
+/* How this backend draws, and all that the 3D library in use says of
+   itself, in lines, for Debug > Graphics Info. */
+void ed_xw_info(ed_backend *b, ed_sbuf *sb);
+
 #endif

@@ -36,8 +36,11 @@ VisualID ed_ph_visual(Display *dpy, int scr, int mindepth);
 ed_phigs *ed_ph_open(Display *dpy, Window win, Visual *vis, char *why,
                      size_t n);
 
-/* "HP-PHIGS": for Help > About. */
+/* "HP-PHIGS": what draws, in a line. */
 const char *ed_ph_name(const ed_phigs *p);
+/* All that PHIGS says of its workstation, in lines, for Debug >
+   Graphics Info. */
+void ed_ph_info(ed_phigs *p, ed_sbuf *b);
 
 /* One frame: begin(), the sky and ground in bands of rows y0 .. y1 - 1
    (0xRRGGBB), the batches, end().  A frame that stops early (new input)

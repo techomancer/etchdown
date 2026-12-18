@@ -95,6 +95,26 @@ static void t_time(void)
     ED_CHECK(b >= a);
 }
 
+/* words wrapped into lines (Debug > Graphics Info's lists) */
+static void t_words(void)
+{
+    ed_sbuf b;
+
+    ed_sb_init(&b);
+    ed_sb_words(&b, "aa bbb  c dddd", "  ", 8);
+    ED_CHECK(strcmp(b.s, "  aa bbb\n  c dddd\n") == 0);
+    ed_sb_clear(&b);
+    ed_sb_words(&b, "one", "", 2);          /* longer than a line */
+    ED_CHECK(strcmp(b.s, "one\n") == 0);
+    ed_sb_clear(&b);
+    ed_sb_words(&b, "  ", "> ", 20);
+    ED_CHECK(strcmp(b.s, "> (none)\n") == 0);
+    ed_sb_clear(&b);
+    ed_sb_words(&b, NULL, "", 20);
+    ED_CHECK(strcmp(b.s, "(none)\n") == 0);
+    ed_sb_free(&b);
+}
+
 void t_port(void)
 {
     t_types();
@@ -102,4 +122,5 @@ void t_port(void)
     t_endian();
     t_strings();
     t_time();
+    t_words();
 }

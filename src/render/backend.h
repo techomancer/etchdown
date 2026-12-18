@@ -30,6 +30,7 @@
 #ifndef ED_BACKEND_H
 #define ED_BACKEND_H
 
+#include "port/ed_port.h"
 #include "view/camera.h"
 
 /* Palette entries (UX_SPEC 4.1); xcolor.c maps them to pixels. */

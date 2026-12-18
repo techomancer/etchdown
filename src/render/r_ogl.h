@@ -48,8 +48,11 @@ VisualID ed_og_visual(Display *dpy, int scr, int hard);
 ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
                    XFontStruct *font, char *why, size_t n);
 
-/* "OpenGL 1.1 (renderer)": for Help > About. */
+/* "OpenGL 1.1 (renderer)": what draws, in a line. */
 const char *ed_og_name(const ed_ogl *g);
+/* All that OpenGL (or IRIS GL) says of itself and of its window, in
+   lines, for Debug > Graphics Info. */
+void ed_og_info(ed_ogl *g, ed_sbuf *b);
 
 /* Not 0: OpenGL draws on the CPU here.  1: all of it (Mesa's software
    renderers, the Indy's XL8); 2: all but the spans, on the Indy's

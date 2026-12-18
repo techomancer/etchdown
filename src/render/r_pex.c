@@ -41,6 +41,12 @@ const char *ed_px_name(const ed_pex *p)
     return "";
 }
 
+void ed_px_info(ed_pex *p, ed_sbuf *b)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(b);
+}
+
 Drawable ed_px_target(const ed_pex *p)
 {
     ED_UNUSED(p);
@@ -321,6 +327,139 @@ ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
 const char *ed_px_name(const ed_pex *p)
 {
     return p->name;
+}
+
+/* ---- Debug > Graphics Info ------------------------------------------ */
+
+#define ROW "  %-24s "
+
+void ed_px_info(ed_pex *p, ed_sbuf *b)
+{
+    static const struct {
+        unsigned short id;
+        int            yesno;
+        const char    *name;
+    } k[] = {
+        { PEXIDDoubleBufferingSupported, 1, "Double Buffering" },
+        { PEXIDTransparencySupported, 1, "Transparency" },
+        { PEXIDDitheringSupported, 1, "Dithering" },
+        { PEXIDBestColorApprox, 0, "Best Color Approx" },
+        { PEXIDMaxNonAmbientLights, 0, "Max Lights" },
+        { PEXIDMaxModelClipPlanes, 0, "Max Clip Planes" },
+        { PEXIDMaxNameSetNames, 0, "Max Name Set Names" },
+        { PEXIDMaxNURBOrder, 0, "Max NURB Order" },
+        { PEXIDMaxTrimCurveOrder, 0, "Max Trim Curve Order" },
+        { PEXIDMinLineWidth, 0, "Min Line Width" },
+        { PEXIDNominalLineWidth, 0, "Nominal Line Width" },
+        { PEXIDMaxLineWidth, 0, "Max Line Width" },
+        { PEXIDNumSupportedLineWidths, 0, "Line Widths" },
+        { PEXIDMaxEdgeWidth, 0, "Max Edge Width" },
+        { PEXIDMaxMarkerSize, 0, "Max Marker Size" },
+        { PEXIDMaxHitsEventSupported, 1, "Max Hits Event" }
+    };
+    static const struct {
+        int         et;
+        const char *name;
+    } e[] = {
+        { PEXETHLHSRMode, "HLHSR Modes" },
+        { PEXETLightType, "Light Types" },
+        { PEXETReflectionModel, "Reflection Models" },
+        { PEXETSurfaceInterpMethod, "Surface Interp" },
+        { PEXETInteriorStyle, "Interior Styles" },
+        { PEXETHatchStyle, "Hatch Styles" },
+        { PEXETLineType, "Line Types" },
+        { PEXETColorType, "Color Types" },
+        { PEXETColorApproxType, "Color Approx Types" },
+        { PEXETRenderingColorModel, "Rendering Color Models" },
+        { PEXETFloatFormat, "Float Formats" }
+    };
+    PEXExtensionInfo *info = pex_init(p->dpy);
+    PEXRenderingTarget *t = NULL;
+    PEXImpDepConstant *v;
+    PEXEnumTypeDesc *d;
+    unsigned long *cnt, nt = 0, j;
+    int (*old)(Display *, XErrorEvent *);
+    int i, et, depth;
+
+    ed_sb_add(b, "PEX\n");
+    if (info != NULL) {
+        ed_sb_printf(b, ROW "%d.%d\n", "PEX Version",
+                     (int)info->major_version, (int)info->minor_version);
+        ed_sb_printf(b, ROW "%s\n", "Vendor",
+                     info->vendor_name != NULL ? info->vendor_name : "");
+        ed_sb_printf(b, ROW "%lu\n", "Release", info->release);
+        /* the low 16 bits; none set: all of PEX */
+        ed_sb_printf(b, ROW "%s%s%s%s\n", "Subset",
+                     (info->subset_info & 0xffff) ==
+                     PEXCompleteImplementation ? "complete" : "",
+                     info->subset_info & PEXImmediateMode
+                     ? "immediate mode; " : "",
+                     info->subset_info & PEXWorkstationOnly
+                     ? "PHIGS workstation; " : "",
+                     info->subset_info & PEXStructureMode
+                     ? "structure mode" : "");
+        ed_sb_printf(b, ROW "%d, events from %d, errors from %d\n",
+                     "Major Opcode", info->major_opcode, info->first_event,
+                     info->first_error);
+    }
+    ed_sb_printf(b, ROW "0x%lx, %d x %d\n", "Window",
+                 (unsigned long)p->win, p->w, p->h);
+    ed_sb_add(b, "  EtchDown's use of it\n");
+    ed_sb_printf(b, ROW "%s\n", "Frames into",
+                 "a hidden buffer (Multi-Buffering), then shown");
+    ed_sb_printf(b, ROW "%s\n", "Hidden Surfaces", "ZBuffer");
+    ed_sb_printf(b, ROW "%s\n", "See-through Faces",
+                 p->transp ? "PEX draws them" : "a hatch, or solid");
+    ed_sb_printf(b, ROW "%d\n", "Hatch Style", p->hatch);
+
+    XSync(p->dpy, False);
+    px_err = 0;
+    old = XSetErrorHandler(trap);
+    ed_sb_add(b, "  What this server's PEX has\n");
+    for (i = 0; i < (int)(sizeof k / sizeof k[0]); i++) {
+        unsigned short id = k[i].id;
+
+        v = NULL;
+        if (PEXGetImpDepConstants(p->dpy, p->mb[1], 1, &id, &v) &&
+            v != NULL) {
+            if (k[i].yesno)
+                ed_sb_printf(b, ROW "%s\n", k[i].name,
+                             v[0].integer != 0 ? "Yes" : "No");
+            else
+                ed_sb_printf(b, ROW "%lu\n", k[i].name, v[0].integer);
+            XFree((char *)v);
+        }
+    }
+    for (i = 0; i < (int)(sizeof e / sizeof e[0]); i++) {
+        et = e[i].et;
+        cnt = NULL;
+        d = NULL;
+        if (!PEXGetEnumTypeInfo(p->dpy, p->mb[1], 1, &et, PEXETMnemonic,
+                                &cnt, &d))
+            continue;
+        ed_sb_printf(b, ROW, e[i].name);
+        for (j = 0; cnt != NULL && d != NULL && j < cnt[0]; j++)
+            ed_sb_printf(b, "%s%s", j > 0 ? ", " : "",
+                         d[j].descriptor != NULL ? d[j].descriptor : "?");
+        ed_sb_add(b, "\n");
+        PEXFreeEnumInfo(1, cnt, d);
+    }
+    /* the visuals PEX draws in, into buffers as here */
+    if (PEXMatchRenderingTargets(p->dpy, p->win, 0, PEXBufferDrawable,
+                                 NULL, 32, &nt, &t) && t != NULL) {
+        ed_sb_printf(b, ROW, "Draws in Visuals");
+        for (j = 0; j < nt; j++) {
+            depth = t[j].depth;
+            ed_sb_printf(b, "%s0x%lx (%d-bit)", j > 0 ? ", " : "",
+                         (unsigned long)XVisualIDFromVisual(t[j].visual),
+                         depth);
+        }
+        ed_sb_add(b, "\n");
+    }
+    if (t != NULL)
+        XFree((char *)t);
+    XSync(p->dpy, False);
+    XSetErrorHandler(old);
 }
 
 Drawable ed_px_target(const ed_pex *p)

@@ -353,26 +353,18 @@ void ed_about(ed_app *a)
     static Widget dlg = NULL;
     XmString s;
     Arg args[1];
-    char buf[1024], cc[128], sys[160], disp[256], rend[128];
+    char buf[1024], cc[128], sys[160];
 
     if (dlg == NULL) {
         dlg = XmCreateInformationDialog(a->top, "about", NULL, 0);
         XtUnmanageChild(XmMessageBoxGetChild(dlg, XmDIALOG_CANCEL_BUTTON));
         XtUnmanageChild(XmMessageBoxGetChild(dlg, XmDIALOG_HELP_BUTTON));
     }
-    /* made each time: the rendering line can change after a frame */
+    /* the display and what draws: Debug > Graphics Info (gfxinfo.c) */
     compiler(cc, sizeof cc);
     system_name(sys, sizeof sys);
-    ed_snprintf(disp, sizeof disp, a->res.about_disp,
-                ServerVendor(a->dpy), VendorRelease(a->dpy), a->vis.depth,
-                ed_vis_class_name(a->vis.cls),
-                a->res.about_cmap[a->vis.is_default ? 1 : 0]);
-    if (a->vp != NULL)
-        ed_vp_render_info(a->vp, rend, sizeof rend);
-    else
-        ed_snprintf(rend, sizeof rend, "-");
     ed_snprintf(buf, sizeof buf, a->res.about_text, ED_VERSION, __DATE__,
-                cc, target(), sys, disp, rend);
+                cc, target(), sys);
     s = XmStringCreateLtoR(buf, XmFONTLIST_DEFAULT_TAG);
     XtSetArg(args[0], XmNmessageString, s);
     XtSetValues(dlg, args, 1);

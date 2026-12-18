@@ -52,6 +52,12 @@ const char *ed_og_name(const ed_ogl *g)
     return "";
 }
 
+void ed_og_info(ed_ogl *g, ed_sbuf *b)
+{
+    ED_UNUSED(g);
+    ED_UNUSED(b);
+}
+
 int ed_og_soft(const ed_ogl *g)
 {
     ED_UNUSED(g);
@@ -586,6 +592,134 @@ ed_ogl *ed_og_open(Display *dpy, Window win, Visual *vis,
 const char *ed_og_name(const ed_ogl *g)
 {
     return g->name;
+}
+
+/* ---- Debug > Graphics Info ------------------------------------------ */
+
+#define ROW "  %-24s "
+
+static void row_i(ed_sbuf *b, const char *name, GLenum what)
+{
+    GLint v[4];
+
+    v[0] = 0;
+    glGetIntegerv(what, v);
+    ed_sb_printf(b, ROW "%d\n", name, (int)v[0]);
+}
+
+static void row_b(ed_sbuf *b, const char *name, GLenum what)
+{
+    GLboolean v[4];
+
+    v[0] = GL_FALSE;
+    glGetBooleanv(what, v);
+    ed_sb_printf(b, ROW "%s\n", name, v[0] ? "Yes" : "No");
+}
+
+static void row_f2(ed_sbuf *b, const char *name, GLenum what)
+{
+    GLfloat v[4];
+
+    v[0] = v[1] = 0.0f;
+    glGetFloatv(what, v);
+    ed_sb_printf(b, ROW "%.2f to %.2f\n", name, (double)v[0],
+                 (double)v[1]);
+}
+
+#if defined(GLU_VERSION) || defined(GLX_VERSION_1_1)
+static const char *str(const char *s)
+{
+    return s != NULL ? s : "";
+}
+#endif
+
+void ed_og_info(ed_ogl *g, ed_sbuf *b)
+{
+    XWindowAttributes wa;
+    GLint v[4];
+    int maj = 0, min = 0, scr = DefaultScreen(g->dpy);
+
+    glXMakeCurrent(g->dpy, g->win, g->ctx);
+    ed_sb_add(b, "OpenGL\n");
+    ed_sb_printf(b, ROW "%s\n", "GL Vendor", gls(GL_VENDOR));
+    ed_sb_printf(b, ROW "%s\n", "GL Renderer", gls(GL_RENDERER));
+    ed_sb_printf(b, ROW "%s\n", "GL Version", gls(GL_VERSION));
+#ifdef GLU_VERSION
+    ed_sb_printf(b, ROW "%s\n", "GLU Version",
+                 str((const char *)gluGetString(GLU_VERSION)));
+#endif
+    if (XGetWindowAttributes(g->dpy, g->win, &wa)) {
+        scr = XScreenNumberOfScreen(wa.screen);
+        ed_sb_printf(b, ROW "0x%lx\n", "X Visual ID",
+                     (unsigned long)XVisualIDFromVisual(wa.visual));
+        ed_sb_printf(b, ROW "0x%lx, %d x %d\n", "Window",
+                     (unsigned long)g->win, wa.width, wa.height);
+    }
+    if (glXQueryVersion(g->dpy, &maj, &min))
+        ed_sb_printf(b, ROW "%d.%d\n", "GLX Version", maj, min);
+#ifdef GLX_VERSION_1_1
+    /* a GLX 1.0 server does not know the question */
+    if (maj > 1 || (maj == 1 && min >= 1)) {
+        ed_sb_printf(b, ROW "%s, %s\n", "GLX Server",
+                     str(glXQueryServerString(g->dpy, scr, GLX_VENDOR)),
+                     str(glXQueryServerString(g->dpy, scr, GLX_VERSION)));
+        ed_sb_printf(b, ROW "%s, %s\n", "GLX Client",
+                     str(glXGetClientString(g->dpy, GLX_VENDOR)),
+                     str(glXGetClientString(g->dpy, GLX_VERSION)));
+    }
+#endif
+    ed_sb_printf(b, ROW "%s\n", "Direct Rendering",
+                 glXIsDirect(g->dpy, g->ctx) ? "Yes" : "No");
+    row_b(b, "RGBA Mode", GL_RGBA_MODE);
+    row_b(b, "Double Buffer", GL_DOUBLEBUFFER);
+    row_b(b, "Stereo", GL_STEREO);
+    row_i(b, "Auxiliary Buffers", GL_AUX_BUFFERS);
+    row_i(b, "Red Bits", GL_RED_BITS);
+    row_i(b, "Green Bits", GL_GREEN_BITS);
+    row_i(b, "Blue Bits", GL_BLUE_BITS);
+    row_i(b, "Alpha Bits", GL_ALPHA_BITS);
+    row_i(b, "Accum Red Bits", GL_ACCUM_RED_BITS);
+    row_i(b, "Accum Green Bits", GL_ACCUM_GREEN_BITS);
+    row_i(b, "Accum Blue Bits", GL_ACCUM_BLUE_BITS);
+    row_i(b, "Accum Alpha Bits", GL_ACCUM_ALPHA_BITS);
+    row_i(b, "Depth Bits", GL_DEPTH_BITS);
+    row_i(b, "Stencil Bits", GL_STENCIL_BITS);
+    row_i(b, "Subpixel Bits", GL_SUBPIXEL_BITS);
+    v[0] = v[1] = 0;
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, v);
+    ed_sb_printf(b, ROW "%d x %d\n", "Max Viewport", (int)v[0], (int)v[1]);
+    row_i(b, "Max Texture Size", GL_MAX_TEXTURE_SIZE);
+    row_i(b, "Max Lights", GL_MAX_LIGHTS);
+    row_i(b, "Max Clip Planes", GL_MAX_CLIP_PLANES);
+    row_i(b, "Max List Nesting", GL_MAX_LIST_NESTING);
+    row_i(b, "Max Modelview Stack", GL_MAX_MODELVIEW_STACK_DEPTH);
+    row_i(b, "Max Projection Stack", GL_MAX_PROJECTION_STACK_DEPTH);
+    row_f2(b, "Line Width Range", GL_LINE_WIDTH_RANGE);
+    row_f2(b, "Point Size Range", GL_POINT_SIZE_RANGE);
+    ed_sb_add(b, "  EtchDown's use of it\n");
+    ed_sb_printf(b, ROW "%s\n", "Drawn by",
+                 g->soft == 0 ? "the board" :
+                 g->soft == 2 ? "the CPU, the board fills spans" :
+                 "the CPU (a software renderer)");
+    ed_sb_printf(b, ROW "%s\n", "Display Lists",
+                 g->lists != 0 ? "Yes" : "No");
+#ifdef HAVE_OFFSET
+    ed_sb_printf(b, ROW "%s\n", "Lines over Faces", "polygon offset");
+#else
+    ed_sb_printf(b, ROW "%s\n", "Lines over Faces",
+                 "two depth ranges (OpenGL 1.0)");
+#endif
+    ed_sb_printf(b, ROW "%s\n", "Text in the Frame",
+                 g->glyphs != 0 ? "Yes" : "No");
+    ed_sb_add(b, "  GL Extensions\n");
+    ed_sb_words(b, gls(GL_EXTENSIONS), "    ", 76);
+#ifdef GLX_VERSION_1_1
+    if (maj > 1 || (maj == 1 && min >= 1)) {
+        ed_sb_add(b, "  GLX Extensions\n");
+        ed_sb_words(b, str(glXQueryExtensionsString(g->dpy, scr)), "    ",
+                    76);
+    }
+#endif
 }
 
 int ed_og_soft(const ed_ogl *g)

@@ -45,6 +45,12 @@ const char *ed_ph_name(const ed_phigs *p)
     return "";
 }
 
+void ed_ph_info(ed_phigs *p, ed_sbuf *b)
+{
+    ED_UNUSED(p);
+    ED_UNUSED(b);
+}
+
 void ed_ph_begin(ed_phigs *p, const ed_camera *c, int style)
 {
     ED_UNUSED(p);
@@ -329,6 +335,127 @@ const char *ed_ph_name(const ed_phigs *p)
 {
     ED_UNUSED(p);
     return "HP-PHIGS";
+}
+
+/* ---- Debug > Graphics Info ------------------------------------------ */
+
+#define ROW "  %-24s "
+
+/* a list of numbers: "0, 1" */
+static void ints(ed_sbuf *b, const Pint *v, int n, int max)
+{
+    int i;
+
+    for (i = 0; i < n && i < max; i++)
+        ed_sb_printf(b, "%s%d", i > 0 ? ", " : "", (int)v[i]);
+    if (n > max)
+        ed_sb_add(b, ", ...");
+    ed_sb_add(b, "\n");
+}
+
+void ed_ph_info(ed_phigs *p, ed_sbuf *b)
+{
+    static const char *const cats[] = {
+        "output", "input", "output and input", "metafile output",
+        "metafile input"
+    };
+    Pws_cat cat = PCAT_OUT;
+    Pdisp_space_size3 sz;
+    Pcolr_facs cf;
+    Pint_facs f;
+    Pint_list il;
+    Pupd_st us = PUPD_NOT_PEND;
+    Pint v[16], err = 0, n = 0, a = 0, c = 0, d = 0, x = 0, y = 0;
+    int t = p->wstype;
+
+    ed_sb_add(b, "PHIGS\n");
+    ed_sb_printf(b, ROW "%s\n", "Library", "HP-PHIGS");
+    ed_sb_printf(b, ROW "%d (%s)\n", "Workstation Type", t,
+                 t == PWODDX ? "X window, two buffers"
+                             : "X window, one buffer");
+    ed_sb_printf(b, ROW "0x%lx, %d x %d\n", "Window",
+                 (unsigned long)p->win, p->w, p->h);
+    pinq_ws_cat(t, &err, &cat);
+    if (err == 0 && (int)cat >= 0 && (int)cat < 5)
+        ed_sb_printf(b, ROW "%s\n", "Category", cats[(int)cat]);
+    memset(&sz, 0, sizeof sz);
+    err = 0;
+    pinq_disp_space_size3(t, &err, &sz);
+    if (err == 0) {
+        ed_sb_printf(b, ROW "%d x %d x %d\n", "Display Space, Raster",
+                     (int)sz.size_raster.size_x, (int)sz.size_raster.size_y,
+                     (int)sz.size_raster.size_z);
+        ed_sb_printf(b, ROW "%g x %g x %g %s\n", "Display Space, DC",
+                     (double)sz.size_dc.size_x, (double)sz.size_dc.size_y,
+                     (double)sz.size_dc.size_z,
+                     sz.dc_units == PDC_METRES ? "m" : "(other units)");
+    }
+    memset(&cf, 0, sizeof cf);
+    err = 0;
+    pinq_colr_facs(t, &err, &cf);
+    if (err == 0) {
+        ed_sb_printf(b, ROW "%d (%s)\n", "Colours", (int)cf.num_colrs,
+                     cf.colr_avail == PAVAIL_COLR ? "colour"
+                                                  : "monochrome");
+        ed_sb_printf(b, ROW "%d\n", "Predefined Colours",
+                     (int)cf.num_pred_inds);
+    }
+    il.num_ints = 0;
+    il.ints = v;
+    err = 0;
+    n = 0;
+    pinq_hlhsr_mode_facs(t, 16, 0, &err, &il, &n);
+    if (err == 0) {
+        ed_sb_printf(b, ROW, "HLHSR Modes");
+        ints(b, v, (int)il.num_ints, 16);
+    }
+    err = 0;
+    pinq_hlhsr_mode(WS, &err, &us, &a, &c);
+    if (err == 0)
+        ed_sb_printf(b, ROW "%d (asked for %d; 1 is the Z buffer)\n",
+                     "HLHSR Mode Now", (int)a, (int)c);
+    err = 0;
+    pinq_view_facs(t, &err, &d);
+    if (err == 0)
+        ed_sb_printf(b, ROW "%d\n", "Predefined Views", (int)d);
+    err = 0;
+    pinq_num_disp_pris(t, &err, &d);
+    if (err == 0)
+        ed_sb_printf(b, ROW "%d\n", "Display Priorities", (int)d);
+    il.num_ints = 0;
+    il.ints = v;
+    err = 0;
+    n = 0;
+    pinq_light_source_facs(t, 16, 0, &err, &il, &n, &x, &y);
+    if (err == 0) {
+        ed_sb_printf(b, ROW "%d\n", "Max Lights", (int)x);
+        ed_sb_printf(b, ROW, "Light Types");
+        ints(b, v, (int)il.num_ints, 16);
+    }
+    memset(&f, 0, sizeof f);
+    f.hatch_styles.ints = v;
+    err = 0;
+    n = 0;
+    pinq_int_facs(t, 16, 0, &err, &f, &n);
+    if (err == 0) {
+        ed_sb_printf(b, ROW "%d\n", "Interior Styles",
+                     (int)f.num_int_styles);
+        ed_sb_printf(b, ROW "%d\n", "Hatch Styles", (int)n);
+    }
+    il.num_ints = 0;
+    il.ints = v;
+    err = 0;
+    pinq_phigs_facs(16, 0, &err, &a, &c, &d, &il, &n, &x, &y);
+    if (err == 0) {
+        ed_sb_printf(b, ROW "%d\n", "Max Open Workstations", (int)a);
+        ed_sb_printf(b, ROW "%d\n", "Max Open Archives", (int)c);
+        ed_sb_printf(b, ROW "%d\n", "Names for Name Sets", (int)d);
+    }
+    ed_sb_add(b, "  EtchDown's use of it\n");
+    ed_sb_printf(b, ROW "%s\n", "Frames into",
+                 t == PWODDX ? "the hidden buffer, then shown"
+                             : "the window (one buffer)");
+    ed_sb_printf(b, ROW "%d\n", "Hatch Style", p->hatch);
 }
 
 void ed_ph_close(ed_phigs *p)

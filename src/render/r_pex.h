@@ -37,8 +37,11 @@ VisualID ed_px_visual(Display *dpy, int scr, int mindepth);
 ed_pex *ed_px_open(Display *dpy, Window win, Visual *vis, char *why,
                    size_t n);
 
-/* "PEX 5.1 (vendor)": for Help > About. */
+/* "PEX 5.1 (vendor)": what draws, in a line. */
 const char *ed_px_name(const ed_pex *p);
+/* All that PEX says of itself here, in lines, for Debug > Graphics
+   Info. */
+void ed_px_info(ed_pex *p, ed_sbuf *b);
 
 /* Where the frame is drawn: draw the sky there (Xlib) after begin(). */
 Drawable ed_px_target(const ed_pex *p);

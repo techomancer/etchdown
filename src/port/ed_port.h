@@ -87,5 +87,8 @@ void ed_sb_clear(ed_sbuf *b);
 void ed_sb_add(ed_sbuf *b, const char *s);
 void ed_sb_printf(ed_sbuf *b, const char *fmt, ...);
 void ed_sb_mem(ed_sbuf *b, const void *p, size_t n);   /* any bytes */
+/* The words of s (blanks between them), as many to a line as fit in
+   width columns, each line after indent; "(none)" for none. */
+void ed_sb_words(ed_sbuf *b, const char *s, const char *indent, int width);
 
 #endif

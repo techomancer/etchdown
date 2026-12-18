@@ -73,12 +73,7 @@ typedef struct {
     String printers;                    /* "Name: X x Y x Z; ..." */
     String printer_item;                /* "%s  (%s x %s x %s)" */
     String about_text;                  /* Help > About (mainwin.c) */
-    String about_disp;                  /* its display line */
-    String about_cmap[2];               /* own, shared colormap */
-    String about_soft;                  /* its rendering line */
-    String about_hw;                    /* ... when OpenGL or PEX
-                                           draws */
-    String about_ovl;                   /* ... with overlay planes */
+    String info_font;                   /* Debug > Graphics Info's */
     String mat_lib;                     /* "Name RRGGBB, ..." (matwin.c) */
     int    show_bed;                    /* View > Printer Bed at start */
     int    show_figure;                 /* View > Banana for Scale */
@@ -252,6 +247,7 @@ void ed_menus_keys(ed_app *a);      /* the shortcuts shown, from a->keys */
 int  ed_menu_posted(void);          /* a menu is up */
 char *ed_xs_text(XmString xs);      /* its text, to XtFree; or NULL */
 void ed_about(ed_app *a);
+void ed_gfx_info(ed_app *a);        /* gfxinfo.c: Debug > Graphics Info */
 void ed_entity_info(ed_app *a);     /* Window > Entity Info: show/hide */
 int  ed_info_shown(ed_app *a);
 int  ed_app_ask(ed_app *a, int what);   /* a modal yes/no: 1 yes */

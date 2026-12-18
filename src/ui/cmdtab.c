@@ -48,7 +48,7 @@ const char *const ed_menu_layout[] = {
     "debug", ">scenes", "cube", "stairs", "stress", "-", "house",
     "village", "castle", "chess", "vase", "gears", "<", "-", "spin", "fps",
     "lod", "-",
-    "validate", "dump", NULL,
+    "validate", "dump", "-", "graphicsInfo", NULL,
     "help", "about", NULL,
     NULL
 };
@@ -534,6 +534,13 @@ static int e_bed(void *ctx, int arg)
     return APP(ctx)->bed.x > 0.0;
 }
 
+/* Debug > Graphics Info: the display, the visual, the 3D library */
+static void c_gfxinfo(void *ctx, int arg)
+{
+    ED_UNUSED(arg);
+    ed_gfx_info(APP(ctx));
+}
+
 static void c_about(void *ctx, int arg)
 {
     ED_UNUSED(arg);
@@ -716,6 +723,7 @@ static const ed_cmd table[] = {
     { "lod", TOGG, ED_VC_LOD, c_flip, NULL, k_flip },
     { "validate", PUSH, 0, c_validate, NULL, NULL },
     { "dump", PUSH, 0, c_dump, NULL, NULL },
+    { "graphicsInfo", PUSH, 0, c_gfxinfo, NULL, NULL },
     { "entityInfo", TOGG, 0, c_info, NULL, k_info },
     { "solidCheck", TOGG, 0, c_inspect, NULL, k_inspect },
     { "components", TOGG, 0, c_comps, NULL, k_comps },

@@ -86,8 +86,9 @@ void ed_vp_zoom_to(ed_viewport *vp, const ed_v3 *p, int n);
 
 /* Spin for secs seconds, print the frame rate on stdout, quit. */
 void ed_vp_fps_test(ed_viewport *vp, double secs);
-/* How the view is drawn, for Help > About. */
-void ed_vp_render_info(ed_viewport *vp, char *buf, size_t n);
+/* The viewport and how it is drawn, in lines, for Debug > Graphics
+   Info (gfxinfo.c). */
+void ed_vp_gfx_info(ed_viewport *vp, ed_sbuf *sb);
 
 /* The 3D mouse's state (ndof.h: Blender's axes, 1.0 a full push): the
    view moves by it until it is back at rest. */

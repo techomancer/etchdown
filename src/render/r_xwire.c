@@ -1892,6 +1892,46 @@ Window ed_xw_ovl(ed_backend *b)
     return x->ow != NULL ? ed_ow_window(x->ow) : None;
 }
 
+void ed_xw_info(ed_backend *b, ed_sbuf *sb)
+{
+    static const char row[] = "  %-24s ";
+    xwire *x = (xwire *)b;
+    const char *hw = x->og != NULL ? ed_og_name(x->og) :
+                     x->ph != NULL ? ed_ph_name(x->ph) :
+                     x->px != NULL ? ed_px_name(x->px) : NULL;
+
+    ed_sb_add(sb, "Drawing\n");
+    ed_sb_printf(sb, row, "Faces");
+    ed_sb_printf(sb, "%s\n", hw != NULL ? hw : "the CPU");
+    ed_sb_printf(sb, row, "Lines");
+    ed_sb_printf(sb, "%s\n", hw != NULL ? hw : "X");
+    ed_sb_printf(sb, row, "X-ray, Back Edges");
+    ed_sb_add(sb, "the CPU\n");
+    ed_sb_printf(sb, row, "CPU Pictures to X by");
+    ed_sb_printf(sb, "%s\n", ed_xw_shm(b) ? "MIT-SHM (shared memory)"
+                                           : "XPutImage");
+    if (x->glw != None) {
+        ed_sb_printf(sb, row, "3D Window");
+        ed_sb_printf(sb, "0x%lx, a child of the viewport's\n",
+                     (unsigned long)x->glw);
+    }
+    ed_sb_printf(sb, row, "Guides, Rubber Bands");
+    if (x->ow != NULL)
+        ed_sb_printf(sb, "overlay planes, window 0x%lx\n",
+                     (unsigned long)ed_ow_window(x->ow));
+    else if (x->og != NULL)
+        ed_sb_add(sb, "drawn on each frame by the 3D library\n");
+    else
+        ed_sb_add(sb, "X, over the picture\n");
+    ed_sb_add(sb, "\n");
+    if (x->og != NULL)
+        ed_og_info(x->og, sb);
+    if (x->ph != NULL)
+        ed_ph_info(x->ph, sb);
+    if (x->px != NULL)
+        ed_px_info(x->px, sb);
+}
+
 void ed_xw_ovl_expose(ed_backend *b, int x0, int y0, int w, int h)
 {
     xwire *x = (xwire *)b;
